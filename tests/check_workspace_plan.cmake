@@ -1,0 +1,11 @@
+foreach(app IN ITEMS CLI EVAL)
+    execute_process(COMMAND "${${app}}" --plan workspace
+        RESULT_VARIABLE rc OUTPUT_VARIABLE result ERROR_VARIABLE error)
+    if(NOT rc EQUAL 0 OR NOT result MATCHES "tool.read_file@1" OR NOT result MATCHES "model.host@1")
+        message(FATAL_ERROR "${app} failed built-in plan preview: ${error}${result}")
+    endif()
+    set(${app}_plan "${result}")
+endforeach()
+if(NOT CLI_plan STREQUAL EVAL_plan)
+    message(FATAL_ERROR "CLI and Eval resolved different workspace plans")
+endif()
