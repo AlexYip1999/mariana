@@ -1,24 +1,20 @@
 # 马里亚纳之心（Mariana Heart）
 
-跨平台、宿主无关的 Agent 运行时。同一份 core 计划支撑 CLI、UE 编辑器/运行时、服务端等宿主；UE 接入只是宿主适配阶段（阶段 B），不是起点。
+跨平台、宿主无关的 Agent 运行时与多 Agent 协作平台。同一份 core 支撑 CLI、Hub 工作台、Mariana Desktop、参考 Host 与后续 UE 接入。CMake 项目名仍为 `agent_core`，代码命名空间暂用 `agent::`。
 
 仓库：[AlexYip1999/mariana](https://github.com/AlexYip1999/mariana)
-本地目录为 `agent-core`；代码命名空间暂用 `agent::`，后续统一改名。
 
-**当前状态：A2.5（F0 运行时收口）已完成，A3（F1）进行中** —— Windows 已接入临时 WinHTTP 传输；已实现 `Agent`/`AgentSession`/`AgentRunner`、scoped `ServiceRegistry`、ReAct 工具循环、只读工具 `read_file`/`list_dir`/`search_text`、输出契约校验 `Validator`（`JsonAnswerValidator`）、取消/预算/并发硬化、Turn 事务、结构化 TurnEvent、ToolDescriptor、组合校验、CallError/RunErrorCode 分层、HostServices/AgentFactory/RunLoop、metrics、trace、CLI `CommandRegistry` 交互。CTest 覆盖 core + runtime + tools + metrics + model + transport + CLI + 参考 Host Adapter。
+## 当前状态
 
-F1 进展：`ContextProvider` 已接入 Runner（`RunnerDependencies.context_provider`，每轮注入上下文、失败 fail-closed）；
-`ToolDescriptor` 副作用授权已接入组合校验（`ToolPolicy::AllowsSideEffects`）；新增静态库安装规则、版本/ABI 校验
-与 Host 接入文档（见 [构建与交付](docs/build-delivery.md)、[UE 接入指南](docs/hosts-unreal.md)、
-[ContextProvider 契约](docs/context-provider.md)、[API 参考](docs/api.md)）；新增离线评测 `agent-eval`
-（mock 模式 14/14、离线可复现，见 [eval/README](eval/README.md)）与取消/超时/预算 DoD 回归测试；
-Memory Phase 2 已收尾：`MemoryStore`/`Summarizer` 通用契约、Noop/InMemory/Jsonl 实现、每轮 `<memory>` 召回注入、
-会话压缩（Session 超阈值 → 摘要替换旧轮次）、`RuleBasedSummarizer`/`ModelSummarizer`、CLI `--memory` JSONL 持久化
-与 eval 长期记忆任务（见 [Memory 契约](docs/memory.md)）；F1 收尾：输出契约校验 `Validator`（最终回答 JSON 契约，
-Runner 在提交历史前拦截非法输出）与 A2 余量只读工具 `list_dir`/`search_text`。剩余：P1 硬化。
+- **核心运行时**：F0/A2.5 与 F1 收尾已完成。已实现 `Agent`/`AgentSession`/`AgentRunner`、Turn 事务、`ToolDispatcher`、取消/预算/并发控制、`ContextProvider`、`Validator`/`JsonAnswerValidator`、只读工具 `read_file`/`list_dir`/`search_text`、trace、metrics、CLI 和参考 Host Adapter。
+- **记忆与评测**：Memory Phase 1/2 已完成，包含 Noop/InMemory/JSONL 存储、规则/模型摘要、会话压缩和每轮召回；`agent-eval` 有 14 条 mock 任务，支持 mock/real 模式，覆盖长期记忆与只读工具。
+- **多 Agent 与外部引擎**：能力装配、AgentWorld 编排、离线团队与市场示例、ACP 连接器（Codex、Claude Code、DSH）及团队 CLI 均已落地。
+- **Hub 与 Desktop**：Hub 提供本机会话工作台、虚拟团队、组织管理、终端、技能库和角色记忆；Windows x64 的 Mariana Desktop 当前版本为 0.1.3，支持托盘运行、独立协作窗口、本地文件预览和交付物导出。
+- **智能组织 0.2.0**：已实现项目级「智能派工试点」、结构化交付与授权交接、独立验收/人工确认、产物配额、局部返工与回滚、幂等恢复和受信任程序验收；旧任务沿用原协议。详见[复核与修复记录](docs/intelligent-organization-0.2.0-verification.md)。
 
-仓库里**还没有 UE 插件**；`hosts/unreal/` 只是规划。`source/hosts/reference/` 是纯 C++ 参考 Host Adapter
-（SendAsync/worker、RunHandle/generation、主线程 ToolScheduler、迟到结果抑制），UE 侧可按它对齐实现。
+按[0.2.0 实施方案](docs/intelligent-organization-0.2.0.md)的建议排期，模型能力目录、路由配置界面和费用预算账本从 0.2.1 起引入，0.2.0 仍使用岗位绑定的模型。当前客户端安装包版本仍是 0.1.3，0.2.0 这轮未生成或发布新安装包。
+
+仓库里**还没有 UE 插件**；`source/hosts/reference/` 是纯 C++ 参考 Host Adapter（SendAsync/worker、RunHandle/generation、主线程 ToolScheduler、迟到结果抑制），UE 侧可按它对齐实现。
 
 ## Mariana Desktop 客户端
 
@@ -46,6 +42,16 @@ node .\apps\hub\server.mjs
 在会话的「协作动态」中查看[子任务实时进度](docs/hub.md#子任务实时进度)。普通工单、固定子团队、自主派工和原生子 Agent 共用进度通道。多张工单按事件到达顺序合并展示，能看到谁给谁派工、谁已反馈、退回原因和重做范围。执行结束后可点击「回放过程」逐条重看。
 
 也可以在「Agent 库」为 Codex、Claude Code 或 DSH 勾选「原生子 Agent 协作」，保存后，该 Agent 可在单聊和获批工单中调用两名同引擎的子 Agent 分工与复核。此开关默认关闭。协作会增加模型调用和费用。配置要求、回执和真实接力验证见 [原生子 Agent 协作](docs/hub.md#原生子-agent-协作)。
+
+## 验证派工、局部返工与恢复（0.2.0）
+
+在[组织管理](http://127.0.0.1:4317/#team)选中项目根节点，勾选「智能派工试点」。开启后新建的助理方案使用 v2 协议；关闭后新建方案回到 v1，已有任务沿用原协议。该开关默认关闭。
+
+v2 把「已收件」与「验收通过」分开：上游交付只有在独立验收或指定人员确认通过后才会启动下游。工单按批准的结构和字段授权交接，未授权的内容不会转交；交付产物按执行段、节点和尝试入库并受配额约束。重复的审批、返工和节点验收请求按幂等标识返回原结果，重启后可恢复已保存的方案、交付与回执，无法核实的调用不会自动重发。
+
+可从节点发起局部返工或回滚，未受影响的合格分支不重跑；同一根任务最多批准两轮局部返工。岗位、契约、授权、交接字段或验收程序与批准版本不一致时需要重新核对。旧宿主无法执行的 v2 方案会停在待批，原有手动派工、单聊和顺序流程不受影响。
+
+默认使用内置验收规则和人工审阅；额外的程序验收只接受受信任宿主注册并限定到项目的规则。完整规则、验证范围与未覆盖边界见[0.2.0 复核与修复记录](docs/intelligent-organization-0.2.0-verification.md)，设计与验收矩阵见[实施方案](docs/intelligent-organization-0.2.0.md)。
 
 ## 从命令行创建团队
 
@@ -80,6 +86,9 @@ cmake --build --preset debug --target agent-team-demo agent-market-demo agent-mi
 
 | 路径 | 说明 |
 |---|---|
+| `apps/hub/` | 本机 Hub：Node 服务、浏览器工作台、顺序流程和 Node 测试 |
+| `apps/desktop/` | Windows x64 Electron 客户端封装、安装器、发布清单和测试 |
+| `docs/` | 架构、Hub、客户端、接入、实施方案与复核文档 |
 | `source/` | 源码根目录：每个模块自包含 `include/` + `src/` + `CMakeLists.txt`（见 `source/README.md`） |
 | `source/core/` | 引擎无关核心：`include/agent/` 公共 API + `src/` 实现 |
 | `source/integrations/` | 外部集成：模型、传输、存储等平台/协议实现 |
@@ -92,13 +101,16 @@ cmake --build --preset debug --target agent-team-demo agent-market-demo agent-mi
 | `source/plugins/traces/` | JSONL trace 插件：默认开启，记录 turn/model/tool/usage，内容截断与 key 脱敏；usage 聚合与 trace viewer |
 | `source/plugins/memory/` | 记忆插件：`NoopMemoryStore` / `InMemoryMemoryStore` / `JsonlMemoryStore` / `RuleBasedSummarizer` / `ModelSummarizer`（Phase 1/2） |
 | `source/plugins/metrics/` | metrics 插件：token/速度/缓存/上下文/费用统计 |
-| `source/hosts/cli/` | 交互式命令行，支持独立预览 `--plan workspace` |
+| `source/hosts/cli/` | 交互式命令行：普通对话、`--team` 团队终端、`--plan workspace` 预览和 `--memory` JSONL 记忆 |
 | `source/hosts/reference/` | 纯 C++ 参考 Host Adapter：`SendAsync`/worker、`RunHandle`/generation、主线程 ToolScheduler、迟到结果抑制（UE 接入的对照实现） |
 | `source/assembly/` | 按能力声明解析依赖、检查授权、预览及创建会话 |
 | `source/orchestration/` | 管理实体和组件，按会话调度命令，处理类型化事件、取消和结果通知 |
+| `source/organization/` | 组织工作流：步骤、角色、交付判定与成员池 |
+| `source/hosts/organization/` | 团队/项目宿主：规划适配、批量与动态团队执行、子团队、决定与恢复 |
 | `source/hosts/common/` | CLI 和 Eval 共用的工作区工具工厂 |
 | `source/hosts/team/` | 离线协作示例、岗位规则和工单状态 |
 | `source/hosts/market/` | NPC 库存阈值与补货建议示例，无模型调用 |
+| `source/eval/` | 离线评测工具 `agent-eval` 的实现 |
 | `tests/` | doctest 单元测试及 CTest 集成测试，覆盖单 Agent 运行时、各宿主、工具和多 Agent 编排 |
 | `scripts/` | 格式化 / 检查 / 校验脚本（PowerShell） |
 | `third_party/` | 单头依赖（nlohmann/json、doctest） |
@@ -108,6 +120,8 @@ cmake --build --preset debug --target agent-team-demo agent-market-demo agent-mi
 ## 运行时架构
 
 运行配置由 Session 单独持有，Runner 通过 `RunnerDependencies` 显式装配；`RunContext` 贯穿取消、截止时间和预算。`TurnTransaction` 由 Session 持有并统一处理历史提交/回滚；`TurnEvent` 在 commit/rollback 后由 Session 发布，`SystemNotifier` 在 runtime 层快照分发并隔离观察者异常。`ToolDispatcher` 处理策略、预算、去重、重放事件和执行记录。同一 Session 拒绝并发和重入，不同 Session 可并行；metrics / trace 由宿主按会话创建。宿主事件队列/UI 线程投递留到后续阶段。
+
+智能组织 0.2.0 的审批、交付验收、产物配额和持久化在 `apps/hub/` 侧，规划适配、批量/动态团队执行和子团队在 `source/hosts/organization/` 侧；两者经 JSON Lines 宿主协议通信，工作流定义位于 `source/organization/`。
 
 完整对象模型、生命周期和线程契约见 [运行时架构](docs/runtime-architecture.md)。
 
@@ -162,6 +176,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1        
 - 自动加载的 cwd 配置若修改 `endpoint` / `api_key_env` / `model` / `system_prompt`，默认拒绝；需要时用 `--config <path>` 显式指定可信配置。
 - HTTP 不自动跟随重定向，避免把 API key 和正文转发到其他地址；请求有总时限，响应默认限制为 8 MiB。
 - 工具默认只能读 workspace 内的文本文件；拒绝 `.env`、`config.local.json`、`.git`、私钥等敏感文件。
+- Hub 默认只监听 `127.0.0.1`，并校验 Host、Origin 和进程内令牌；不要将本地服务转发到公网。聊天、项目和角色记忆以明文文件保存在本机数据目录，请勿写入凭据或敏感内容。
+- 智能组织 0.2.0 的额外程序验收只运行受信任宿主注册并限定到项目的规则，不执行模型生成的任意代码；缺少可信验收凭证的交付不会触发下游。
 - 本地持久化请用 OS 凭据库，不要自研加密；UE / 打包客户端不要内置长期 key，走代理网关。
 - 详细威胁模型见 [`docs/security.md`](docs/security.md)。
 
@@ -171,6 +187,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1        
 - `config.local.json`（gitignore）：本机覆盖，只写需要改的字段，字段级覆盖 shared；
 - 内置默认值兜底；`--config <path>` 显式指定时只加载该文件；
 - `tool_names` 为空数组表示禁用工具；非空名字必须存在于 ToolRegistry（CLI 默认注册 `read_file`、`list_dir`、`search_text`）；
+- `memory_path` 或 CLI `--memory <path>` 启用 JSONL 长期记忆（命令行优先）；
 - `max_context_chars` 控制发送给模型的 conversation 字符预算（0 = 不裁剪，默认 120000）；
 - `timeout_ms` 是每次模型 HTTP 请求的总时限（默认 30000 ms，必须为正整数），包含响应正文接收；
 - `turn_timeout_ms` 限制整轮总耗时（默认 120000 ms）；`max_tool_calls` / `max_tool_output_bytes` 限制工具尝试次数和正文总输出（默认 64 / 32768）；
@@ -180,6 +197,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1        
 
 ## 设计文档
 
+- [Mariana Hub：使用与架构](docs/hub.md)
+- [Mariana Desktop 客户端](docs/desktop.md)
+- [多 Agent 接入与事件规则](docs/agent-world.md)
+- [按能力装配 Agent](docs/agent-assembly.md)
+- [异构 Agent 接入与测试](docs/agent-endpoints.md)
+- [智能组织 0.2.0 实施方案](docs/intelligent-organization-0.2.0.md)
+- [0.2.0 复核与修复记录](docs/intelligent-organization-0.2.0-verification.md)
 - [框架设计](docs/framework.md)
 - [插件、ECS 与事件驱动架构提案](docs/agent-world-design.md)（能力装配、事件响应、会话调度、分批重构与离线验收）
 - [ecs-agent、Polaris 与 SObjectizer 源码对照](docs/agent-world-sources.md)（固定版本、关键路径、测试和设计取舍）
@@ -194,12 +218,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1        
 
 ## 下一步
 
-- 真实 API 联调：设置 `DEEPSEEK_API_KEY` 后启动 `agent-cli`，在交互提示符输入“读取 README.md 并总结”；
-- file tracer / usage 持久化已实现；继续验证真实服务下的错误处理与使用体验；
-- F1 收尾已完成：Validator（输出契约）与 A2 只读工具（`list_dir`/`search_text`）；eval/tasks + runner 可复现
-  （real 模式需 `DEEPSEEK_API_KEY`，见 [eval/README](eval/README.md)）；Memory Phase 2 已收尾；
-- P1 硬化：模型重试/退避、token/费用硬上限、JSON Schema 参数校验；
-- 跨平台正式实现：把 `WinHttpTransport` 替换为 libcurl（接口不变，UE 宿主仍用 FHttpModule）；
+- 按[0.2.0 实施方案](docs/intelligent-organization-0.2.0.md)的建议排期推进后续版本：0.2.1 做模型能力目录、路由配置界面和费用预算账本；0.2.2 再开放批准范围内的同引擎选模与有限升档；0.2.3 做离线校准与回退。
+- 发布前验证：真实模型下的质量、用量和费用，已安装客户端的覆盖升级及完整回退演练；参见[复核与未验证范围](docs/intelligent-organization-0.2.0-verification.md#retest)。
+- P1 硬化：模型重试/退避、token/费用硬上限、JSON Schema 参数校验。
+- 真实 API 联调：设置 `DEEPSEEK_API_KEY` 后启动 `agent-cli`，在交互提示符输入“读取 README.md 并总结”；`agent-eval` 的 real 模式见 [eval/README](eval/README.md)。
+- 跨平台正式实现：把 `WinHttpTransport` 替换为 libcurl（保持 `HttpTransport` 接口，UE 宿主仍用 `FHttpModule`）。
 - UE 接入：按 [UE 宿主接入指南](docs/hosts-unreal.md) 在宿主工程实现 `FMarianaHttpTransport` + `UMarianaSubsystem`。
 
 CLI 的配置与用法见 [`source/hosts/cli/README.md`](source/hosts/cli/README.md)，共享默认见 [`resources/config.json`](resources/config.json)。
