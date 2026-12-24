@@ -1,0 +1,47 @@
+.hub {
+    height: 100dvh;
+    display: grid;
+    grid-template: minmax(0, 1fr) / 76px minmax(0, 1fr);
+    background: var(--background);
+}
+.hub-header {
+    display: flex; flex-direction: column; align-items: center;
+    padding: 0 8px 10px; gap: 16px; user-select: none;
+    background: linear-gradient(var(--hub-rail), color-mix(in srgb, var(--hub-rail) 55%, var(--hub-sidebar)));
+    border-right: 1px solid var(--rowboat-hairline);
+}
+.hub-brand { height: var(--rowboat-header); display: grid; place-items: center; }
+.hub-brand img { border-radius: 13px; box-shadow: 0 4px 10px #183e9830; }
+.hub-tabs {
+    display: flex; flex-direction: column; gap: 8px; width: 100%; min-height: 0;
+    overflow: auto; scrollbar-width: none;
+}
+.hub-tabs button {
+    position: relative; flex: none; display: grid; justify-items: center; align-content: center;
+    border-radius: 14px; min-height: 60px; gap: 5px;
+    color: var(--rowboat-ink-secondary); font-size: 12px; font-weight: 500;
+}
+.hub-tabs button:focus-visible { outline-offset: -2px; }
+#tab-hive span { white-space: nowrap; font-size: min(11px, 2.55vw); letter-spacing: -.3px; }
+.hub-tabs button:hover { background: var(--sidebar-accent); color: var(--primary); }
+.hub-tabs button[aria-selected=true] { color: var(--primary); background: var(--card); font-weight: 650; box-shadow: var(--hub-shadow); }
+.hub-tabs small {
+    position: absolute; top: 0; right: 0; min-width: 18px; padding: 0 4px;
+    border-radius: 12px; background: #b85416; color: white; font: 600 11px/18px "Segoe UI", sans-serif;
+}
+.hub-pane { min-width: 0; min-height: 0; overflow: hidden; }
+.hub-pane[hidden] { display: none; }
+@media (max-width: 760px) {
+    .hub { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
+    .hub-header {
+        grid-row: 2; padding: 3px 3px max(3px, env(safe-area-inset-bottom)); flex-direction: row; gap: 2px;
+        background: var(--hub-sidebar); border-right: 0; border-top: 1px solid var(--rowboat-hairline);
+    }
+    .hub-brand { display: none; }
+    .hub-tabs { flex-direction: row; gap: 1px; }
+    .hub-tabs button { flex: 1; min-width: 0; gap: 2px; min-height: 51px; font-size: clamp(10px, 3.1vw, 12px); }
+    .hub-tabs small { right: max(0px, 50% - 28px); }
+}
+@media (max-width: 360px) {
+    .hub-tabs small { right: 0; font-size: 9px; min-width: 14px; padding: 0 3px; line-height: 14px; }
+}

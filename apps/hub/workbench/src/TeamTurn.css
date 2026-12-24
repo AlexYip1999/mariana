@@ -1,0 +1,65 @@
+.team-turn {
+    flex: none; width: min(100%, var(--solo-width, 760px)); min-width: 0; margin-inline: auto;
+    overflow-wrap: anywhere; container: team-turn / inline-size;
+}
+.team-request {
+    width: fit-content; max-width: min(90%, 36rem); margin: 0 0 18px auto; padding: 10px 15px;
+    border-radius: 16px 16px 4px 16px; background: var(--hub-wash); line-height: 1.75; font-size: 15px;
+}
+.team-request header, .team-origin, .team-actions, .team-actions span, .team-actions button, .team-turn .auto-history summary {
+    display: flex; align-items: center; gap: 7px;
+}
+.team-request header { margin-bottom: 5px; font-size: 12px; color: var(--org-muted); }
+.team-request strong { color: var(--foreground); }
+.team-request time { margin-left: auto; font-size: 11px; }
+.team-request p, .team-goal p, .team-turn .auto-intro p { white-space: pre-wrap; }
+.team-origin strong { font-size: 15px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.team-origin > svg { color: var(--primary); }
+.team-origin [role=status] {
+    margin-left: auto; flex: none; font-size: 12px; color: var(--org-muted);
+    background: var(--muted); border-radius: 6px; padding: 2px 7px;
+}
+.team-turn:is([data-stage=pending], [data-stage=review]) .team-origin [role=status] { color: var(--hub-amber); background: var(--hub-amber-wash); }
+.team-turn:is([data-stage=planning], [data-stage=running]) .team-origin [role=status] { color: var(--org-state-active); }
+.team-turn[data-stage=done] .team-origin [role=status] { color: var(--org-state-success); }
+.team-turn[data-stage=failed] .team-origin [role=status] { color: var(--org-state-error); }
+.team-origin button, .team-actions button, .team-flow > button {
+    flex: none; border-radius: 6px; padding: 6px; color: var(--org-muted);
+}
+.team-origin button[aria-expanded=false] svg { transform: rotate(-90deg); }
+.team-actions { flex-wrap: wrap; gap: 2px 6px; }
+.team-actions a { display: flex; align-items: center; gap: 6px; color: var(--primary); padding: 6px; border-radius: 6px; }
+.team-actions a:hover, .project-window-actions a:hover { color: var(--primary); background: var(--hub-wash); }
+.team-actions span { margin-right: auto; min-width: 0; }
+.team-actions, .team-goal, .team-turn .auto-history summary { font-size: 12px; color: var(--org-muted); }
+.team-origin button:hover, .team-actions button:hover, .team-flow > button:hover {
+    color: var(--foreground); background: var(--accent);
+}
+.team-turn .project-task-card, .team-goal, .team-turn .auto-intro { margin: 9px 0; }
+.team-turn .project-task-card { padding: 17px 19px; border-radius: 16px; border-color: var(--rowboat-hairline); box-shadow: var(--hub-shadow); }
+.team-turn .project-task-card > header > svg { color: var(--primary); }
+.team-turn .project-task-card li { padding-block: 11px; }
+.team-turn .project-task-card summary strong { font-size: 14px; font-weight: 550; }
+.team-turn .project-task-card footer .btn { min-height: 36px; }
+.team-turn .auto-intro { font-size: 13px; color: var(--org-muted); }
+.team-turn .auto-feedback textarea { min-width: 0; }
+.team-turn .auto-history summary { width: fit-content; padding: 6px 0; }
+.team-turn .auto-history[open] summary svg:last-child { transform: rotate(180deg); }
+.team-turn .auto-history summary::-webkit-details-marker { display: none; }
+.team-quote.btn { margin-top: 6px; font-size: 12px; }
+.team-flow {
+    width: min(1120px, 95vw); height: min(740px, 90dvh); padding: 0;
+    border-radius: 14px; overflow: hidden; color: var(--foreground); background: var(--background);
+    box-shadow: var(--rowboat-shadow);
+}
+.team-flow::backdrop { background: var(--workbench-scrim); }
+.team-flow > button { position: absolute; top: 6px; right: 9px; }
+.team-flow .project-task-flow { height: 100%; }
+.team-flow .project-task-flow > h2 { min-height: 42px; }
+.team-flow .odc-toolbar { flex: none; }
+@container team-turn (max-width: 28rem) {
+    .team-actions span { flex-basis: 100%; }
+    .team-actions button { padding: 8px 6px 8px 0; }
+    .team-turn .project-task-card { padding: 12px; }
+    .team-turn .project-task-card .btn { padding-inline: 8px; }
+}

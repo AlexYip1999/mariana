@@ -1,0 +1,19 @@
+.project-window, .project-org-body { position: relative; }
+.hub-handle {
+    position: absolute; inset-block: 0; z-index: 1; width: 10px; cursor: col-resize;
+    touch-action: none; user-select: none; outline: none;
+}
+.hub-handle[data-side=left] { grid-column: 1 / 2; right: -5px; }
+.hub-handle[data-side=right] { grid-column: -2 / -1; left: -5px; }
+.hub-handle::after {
+    content: ''; position: absolute; inset: 0 4px; background: transparent; border-radius: 4px;
+}
+.hub-handle:is(:hover,:active,:focus-visible)::after { background: var(--primary); }
+.hub-handle:active { background: var(--hub-wash); }
+@media (max-width: 760px) {
+    .hub-handle:is([data-pane=chat], [data-pane=project]) { display: none; }
+}
+@media (max-width: 1199px) { .hub-handle[data-pane=overview] { display: none; } }
+
+@media (max-width: 779px) { .hub-handle[data-pane=hive-info] { display: none; } }
+@container project-organization (max-width: 640px) { .hub-handle[data-pane=inspector] { display: none; } }

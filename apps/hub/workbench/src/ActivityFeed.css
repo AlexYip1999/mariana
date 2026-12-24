@@ -1,0 +1,70 @@
+.activity-feed {
+    container: activity / inline-size;
+    margin: 12px 0; overflow: hidden; border: 1px solid var(--rowboat-hairline); border-radius: 13px;
+    background: var(--background); color: var(--rowboat-ink-secondary);
+    font-size: 12px; line-height: 1.6; overflow-wrap: anywhere;
+}
+.activity-toolbar, .activity-toolbar button { display: flex; align-items: center; gap: 5px; }
+.activity-toolbar { flex-wrap: wrap; padding: 6px 10px; background: var(--hub-sidebar); }
+.activity-toolbar button {
+    padding: 4px 7px; color: var(--stream-link); font-weight: 500; border-radius: 6px;
+}
+.activity-toolbar button[aria-expanded] { color: var(--foreground); font-weight: 600; padding-inline: 2px; }
+.activity-toolbar button[aria-expanded=false] svg { transform: rotate(-90deg); }
+.activity-toolbar .activity-returns { color: var(--hub-amber); background: var(--hub-amber-wash); }
+.activity-toolbar button:hover { background: var(--accent); }
+.activity-count { margin-inline-end: auto; font-variant-numeric: tabular-nums; }
+.activity-feed[data-mode=live] .activity-count { color: var(--primary); }
+.activity-feed[data-mode=live] .activity-count::before {
+    content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+    background: currentColor; margin: 0 6px 2px 4px; box-shadow: 0 0 0 3px var(--hub-wash);
+}
+.activity-latest { display: flex; gap: 10px; align-items: center; padding: 6px 12px; }
+.activity-latest span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.activity-latest time { flex: none; font-variant-numeric: tabular-nums; }
+.activity-seek { padding: 0 13px 7px; background: var(--hub-sidebar); }
+.activity-seek input { display: block; width: 100%; cursor: pointer; }
+.activity-feed ol {
+    --feed-height: min(25dvh, 168px);
+    overflow-y: auto; max-height: var(--feed-height); scrollbar-width: thin;
+    padding: 7px 14px; border-top: 1px solid var(--border); outline-offset: -2px;
+}
+.activity-feed:is([data-mode=replay], [data-mode=paused]) ol { --feed-height: min(38dvh, 270px); }
+.activity-feed ol[data-reserve] { min-height: var(--feed-height); }
+.activity-feed li {
+    --phase: var(--stream-link);
+    display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 24px;
+}
+.activity-feed li:is([data-kind=reported], [data-kind=accepted]) {
+    --phase: color-mix(in srgb, var(--rowboat-success) 66%, var(--foreground));
+}
+.activity-feed li:is([data-kind=returned], [data-attempt="2"][data-kind=assigned]) { --phase: var(--stream-you-ink); }
+.activity-feed li:is([data-kind=failed], [data-kind=rejected]) { --phase: var(--stream-alert); }
+.activity-feed li[data-kind=cancelled] { --phase: var(--rowboat-ink-secondary); }
+.activity-feed li time { padding-top: 5px; font-variant-numeric: tabular-nums; font-size: 11px; }
+.activity-feed li > div { position: relative; padding: 4px 0; }
+.activity-feed li > div::before, .activity-feed li > div::after { content: ''; position: absolute; }
+.activity-feed li > div::before { inset: 0 auto 0 -12px; width: 1px; background: var(--rowboat-hairline); }
+.activity-feed li:first-child > div::before { top: 14px; }
+.activity-feed li:last-child > div::before { height: 14px; }
+.activity-feed li:only-child > div::before { display: none; }
+.activity-feed li > div::after {
+    top: 11px; left: -15px; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--phase); box-shadow: 0 0 0 3px var(--background);
+}
+.activity-feed li b { color: var(--foreground); font-weight: 550; }
+.activity-order { font-size: 11px; margin-inline-end: 7px; }
+.activity-label { display: inline-block; margin-inline-start: 8px; color: var(--phase); }
+.activity-detail { white-space: pre-wrap; }
+.activity-feed li[data-kind=returned] .activity-detail {
+    width: fit-content; padding: 2px 7px; margin-top: 3px; border-radius: 5px;
+    background: var(--stream-you-wash); color: var(--stream-you-ink);
+}
+@container activity (max-width: 26rem) {
+    .activity-toolbar { gap: 3px; padding: 5px 7px; }
+    .activity-toolbar button { padding: 6px 5px; }
+    .activity-feed ol { padding-inline: 9px; }
+}
+@container activity (max-width: 22rem) {
+    .activity-toolbar .lucide-corner-up-left, .activity-toolbar .lucide-play { display: none; }
+}

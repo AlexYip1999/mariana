@@ -1,0 +1,87 @@
+.task-overview, .solo-header .overview-toggle { display: none; }
+@media (min-width: 1200px) {
+    .solo-chat:has(.task-overview) { grid-template-columns: var(--solo-rail-width) minmax(0, 1fr) var(--overview-width, clamp(272px, 21vw, 332px)); }
+    .task-overview {
+        display: flex; flex-direction: column; min-height: 0; background: var(--rowboat-panel-soft);
+        border-left: 1px solid var(--rowboat-hairline);
+    }
+    .solo-header .overview-toggle { display: flex; }
+}
+.task-overview > header {
+    display: flex; align-items: center; justify-content: space-between; padding: 0 14px 0 20px;
+    height: var(--rowboat-header); flex: none; font-size: 15px; font-weight: 600;
+    border-bottom: 1px solid var(--rowboat-hairline);
+}
+.task-overview header button { border-radius: 9px; padding: 9px; color: var(--rowboat-ink-secondary); }
+.task-overview header button:hover { background: var(--muted); }
+.overview-scroll { overflow-y: auto; padding: 20px 16px; }
+.overview-crew {
+    padding: 16px; border-radius: 17px; border: 1px solid var(--hub-line);
+    background: linear-gradient(145deg, var(--hub-wash), var(--hub-success-wash) 66%, var(--hub-violet-wash));
+}
+.overview-crew h2, .overview-crew div, .overview-task, .overview-scroll h3 { display: flex; align-items: center; gap: 7px; }
+.overview-crew h2 { font-size: 15px; }
+.overview-crew h2 svg { color: var(--primary); }
+.overview-crew ol {
+    display: flex; flex-wrap: wrap; justify-content: center; gap: 15px 0;
+    background: radial-gradient(color-mix(in srgb, var(--primary) 16%, transparent) .9px, transparent 1px) center / 12px 12px;
+    padding: 18px 0; margin: 6px -8px 2px;
+}
+.overview-crew li {
+    flex: 0 0 33.33%; min-width: 0; font-size: 12px;
+    --tile: var(--primary); --tint: var(--hub-wash);
+}
+.overview-crew li:nth-child(3n+2) { --tile: var(--hub-success); --tint: var(--hub-success-wash); }
+.overview-crew li:nth-child(3n) { --tile: var(--hub-violet); --tint: var(--hub-violet-wash); }
+.overview-crew li button { display: grid; justify-items: center; width: 100%; border-radius: 11px; padding: 4px 2px; }
+.overview-crew li button:hover, .overview-crew li button[aria-expanded=true] { background: var(--card); }
+.overview-crew [data-state=running] b::after, .overview-crew li button[aria-expanded=true] b::after { background: var(--tile); }
+.overview-crew [data-state=running] b, .overview-crew li button[aria-expanded=true] b { color: var(--primary-foreground); }
+.overview-assignment {
+    background: var(--card); border-radius: 10px; padding: 10px; margin-bottom: 12px;
+    font-size: 13px; overflow-wrap: anywhere;
+}
+.overview-assignment p { margin-top: 5px; }
+.overview-crew b {
+    filter: drop-shadow(0 4px 5px #24549e19); display: grid; place-items: center;
+    font-size: 18px; color: var(--tile); margin-bottom: 6px; isolation: isolate;
+}
+.overview-crew b::before, .overview-crew b::after {
+    content: ''; width: 49px; height: 54px; grid-area: 1/1; z-index: -1; background: var(--card);
+    clip-path: polygon(50% 0, 95% 23%, 95% 77%, 50% 100%, 5% 77%, 5% 23%);
+}
+.overview-crew b::after { background: linear-gradient(145deg, var(--card), var(--tint) 72%); transform: scale(.86); }
+.overview-crew b span { grid-area: 1/1; }
+.overview-crew li strong, .overview-crew h2 span, .overview-task small {
+    min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.overview-crew li strong { font-weight: 550; }
+.overview-crew li small { font-size: 11px; text-align: center; }
+.overview-crew div, .overview-crew p, .overview-crew small, .overview-task small, .overview-scroll h3 small {
+    font-size: 12px; color: var(--rowboat-ink-secondary);
+}
+.overview-crew div strong { margin-left: auto; color: var(--foreground); }
+.overview-crew progress {
+    width: 100%; display: block; height: 5px; margin-top: 8px;
+    border-radius: 9px; overflow: hidden; background: var(--hub-line);
+}
+.overview-crew progress::-webkit-progress-bar { background: var(--hub-line); }
+.overview-crew progress::-webkit-progress-value { background: var(--primary); }
+.overview-scroll h3 { margin: 26px 3px 11px; font-size: 14px; }
+.overview-task {
+    width: 100%; flex-wrap: wrap; text-align: left; padding: 12px; margin: 8px 0;
+    border-radius: 13px; border: 1px solid var(--border); background: var(--card);
+}
+.overview-task[aria-current] { border-color: var(--hub-line); box-shadow: var(--hub-shadow); }
+.overview-task:hover { border-color: var(--primary); }
+.overview-task small { flex: 1; }
+.overview-task svg { color: var(--muted-foreground); }
+.overview-task p { width: 100%; font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.overview-task span { font-size: 11px; border-radius: 6px; padding: 2px 6px; background: var(--muted); color: var(--rowboat-ink-secondary); }
+.overview-task :is([data-stage=pending], [data-stage=review]) { background: var(--hub-amber-wash); color: var(--hub-amber); }
+.overview-task :is([data-stage=running], [data-stage=planning]), .overview-crew [data-state=running] small { color: var(--primary); font-weight: 600; }
+.overview-task [data-stage=done], .overview-crew :is([data-state=succeeded], [data-state=reported]) small { color: var(--hub-success); }
+.overview-task [data-stage=failed], .overview-crew [data-state=failed] small { color: var(--destructive); }
+.overview-order { color: var(--tile); font-size: 12px; font-weight: 600; }
+.overview-goal { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden; overflow-wrap: anywhere; font-size: 12px; margin: 3px 0; text-align: center; }

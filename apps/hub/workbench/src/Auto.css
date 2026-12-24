@@ -1,0 +1,90 @@
+.assignment-mode {
+    display: flex; gap: 3px; padding: 3px; background: var(--rowboat-panel);
+    border-radius: 10px; color: var(--rowboat-ink-secondary);
+}
+.assignment-mode button {
+    display: inline-flex; align-items: center; gap: 6px; border-radius: 8px; padding: 6px 13px;
+    font-size: 13px; line-height: 1.4; font-weight: 500;
+}
+.assignment-mode button[aria-pressed=true] {
+    color: var(--foreground); background: var(--background); box-shadow: 0 1px 4px rgb(0 0 0 / .1);
+}
+.assignment-mode button:hover { color: var(--foreground); }
+.project-task-prompt-actions button { flex: none; }
+.assignment-scope {
+    width: 100%; max-width: 33rem; font-size: 13px; color: var(--org-muted);
+    text-align: center; overflow-wrap: anywhere;
+}
+.assignment-scope details { margin-top: 10px; color: var(--foreground); }
+.assignment-scope ul {
+    padding: 4px 12px; max-height: min(33vh, 16rem); overflow: auto; border: 1px solid var(--border);
+    border-radius: 10px; margin-top: 10px; text-align: left;
+}
+.assignment-scope li { padding: 8px 0; }
+.assignment-scope small { display: block; color: var(--org-muted); font-size: 12px; }
+.assignment-scope li + li { border-top: 1px solid var(--border); }
+.project-task-pane .auto-intro { font-size: 13px; color: var(--org-muted); }
+.project-task-pane .auto-intro > header { gap: 7px; color: var(--foreground); }
+.project-task-pane .auto-intro > header strong { overflow-wrap: anywhere; }
+.auto-intro small { color: var(--org-muted); font-size: 12px; flex-shrink: 0; }
+.auto-intro [role=alert] { color: var(--org-state-error); }
+.auto-intro [role=status] { display: flex; align-items: center; gap: 6px; }
+.auto-intro + .project-task-card { margin-top: 9px; }
+.auto-proposal > small { display: block; color: var(--org-muted); font-size: 12px; }
+.auto-proposal > small + small { margin-top: 3px; }
+.auto-proposal summary small { color: var(--org-muted); }
+.auto-proposal summary small span { display: block; font-size: 11px; }
+.auto-proposal summary small [data-state="succeeded"] { color: var(--org-state-success); }
+.auto-proposal summary small [data-state="running"] { color: var(--org-state-active); }
+.auto-proposal summary small :is([data-state="failed"], [data-state="rejected"]) { color: var(--org-state-error); }
+.auto-step-details { margin: 9px 0 2px; display: grid; gap: 5px; font-size: 12px; line-height: 1.65; }
+.auto-step-details div { display: grid; grid-template-columns: 4em minmax(0, 1fr); gap: 10px; }
+.auto-step-details dt { color: var(--org-muted); }
+.auto-step-details dd { color: var(--org-text); overflow-wrap: anywhere; white-space: pre-wrap; }
+.auto-feedback { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+.auto-feedback label { display: grid; gap: 6px; font-size: 13px; font-weight: 550; }
+.auto-feedback textarea {
+    width: 100%; padding: 8px 10px; resize: vertical; font-weight: 400;
+    border: 1px solid var(--input); border-radius: 9px; min-height: 64px;
+}
+.auto-feedback small { color: var(--org-muted); display: block; margin-top: 6px; }
+.auto-feedback footer { display: flex; flex-wrap: wrap; gap: 6px; }
+.auto-history ol li {
+    display: flex; align-items: baseline; gap: 8px; padding: 5px 0; border: none;
+    font-size: 12px; line-height: 1.55; color: var(--org-text);
+}
+.auto-history time { color: var(--org-muted); font-variant-numeric: tabular-nums; flex: none; }
+.auto-history li::before { content: ''; width: 6px; height: 6px; background: var(--org-muted); border-radius: 50%; flex: none; }
+.auto-history li:is([data-event=failed], [data-event=rejected])::before { background: var(--org-state-error); }
+.auto-history li:is([data-event=succeeded], [data-event=accepted])::before { background: var(--org-state-success); }
+.auto-history li:is([data-event=approved], [data-event=started])::before { background: var(--org-state-active); }
+.auto-history li:is([data-event=planned], [data-event=review])::before { background: var(--org-state-review); }
+.auto-graph-empty {
+    display: grid; justify-items: center; gap: 12px; text-align: center; padding: 1rem;
+    max-width: 17rem; font-size: 13px; color: var(--org-muted);
+}
+.auto-route { position: relative; isolation: isolate; }
+.auto-route > svg { position: absolute; z-index: -1; pointer-events: none; }
+.auto-route > svg path { fill: none; stroke: var(--odc-wire); stroke-width: 1.4px; stroke-linejoin: round; }
+.auto-route > svg path[data-human] { stroke: var(--org-state-review); stroke-dasharray: 3 3; }
+.auto-route > svg path[data-active] { stroke: var(--org-accent); stroke-width: 2px; }
+.organization-dispatch-canvas .auto-route .odc-unit { position: absolute; }
+.auto-route .odc-unit.auto-gate { padding: 9px; }
+.auto-route .odc-order { height: 108px; overflow: visible; }
+.auto-route .odc-node-header small { margin-left: auto; flex: none; }
+.auto-route .odc-port[data-port=in]::before {
+    content: ''; position: absolute; top: -2px; right: 6px; width: 6px; height: 6px;
+    border-top: 1.5px solid var(--odc-wire); border-right: 1.5px solid var(--odc-wire);
+    transform: rotate(45deg);
+}
+.organization-dispatch-canvas .auto-route .odc-output { grid-template-columns: auto 1fr; }
+.auto-route .odc-output-title { font-weight: 500; }
+.organization-dispatch-canvas .odc-delivery-detail .task-output { white-space: pre-wrap; }
+@container task-pane (max-width: 32rem) {
+    .assignment-mode button { padding: 6px 8px; }
+    .project-task-prompt-actions button { font-size: 12px; }
+    .project-task-prompt-actions button svg { display: none; }
+}
+.previous-note { padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--hub-amber-wash); }
+.previous-note > strong { color: var(--hub-amber); font-size: 13px; }
+.previous-note p { max-height: 120px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 7px 0; }

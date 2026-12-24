@@ -1,0 +1,125 @@
+/* Adapted for Mariana from Rowboat (Apache-2.0). See ../ROWBOAT-LICENSE. */
+:root {
+  color-scheme: light;
+  --hub-blue: #315ed4;
+  --hub-teal: #08766e;
+  --hub-violet: #7144c2;
+  --hub-violet-wash: color-mix(in srgb, var(--hub-violet) 13%, var(--card));
+  --hub-success: #087663;
+  --hub-success-wash: color-mix(in srgb, var(--hub-success) 13%, var(--card));
+  --hub-danger-wash: color-mix(in srgb, var(--destructive) 12%, var(--card));
+  --hub-rail: color-mix(in srgb, var(--primary) 5%, var(--hub-sidebar));
+  --hub-line: color-mix(in srgb, var(--primary) 26%, var(--rowboat-hairline));
+  --radius: 0.625rem; /* 10px — shadcn xl→18 popovers, 2xl→24 composer */
+  --background: #ffffff;
+  --foreground: #18253e;
+  --hub-sidebar: #f3f6fc;
+  --hub-wash: color-mix(in srgb, var(--primary) 11%, var(--card));
+  --hub-action-hover: color-mix(in srgb, var(--primary) 86%, var(--foreground));
+  --hub-amber: #95530c;
+  --hub-amber-wash: #fff1d8;
+  --hub-shadow: 0 2px 5px #22396408, 0 8px 24px #22396408;
+  --card: #ffffff;
+  --card-foreground: var(--foreground);
+  --popover: #ffffff;
+  --popover-foreground: var(--foreground);
+  --primary: var(--hub-blue);
+  --primary-foreground: #ffffff;
+  --secondary: var(--hub-sidebar);
+  --secondary-foreground: var(--foreground);
+  --muted: #eef2f8;
+  --muted-foreground: #64738c;
+  --accent: #2441790c;
+  --accent-foreground: var(--foreground);
+  --destructive: #b32d3a;
+  --border: #e4eaf3;
+  --input: #cfd9ea;
+  --ring: var(--primary);
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --chart-4: oklch(0.828 0.189 84.429);
+  --chart-5: oklch(0.769 0.188 70.08);
+  --sidebar: var(--hub-sidebar);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: #234d9c0c;
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: transparent;
+  --sidebar-ring: var(--ring);
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: rgba(0, 0, 0, 0.18);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.3);
+  /* Subtle raised-card surface: tints toward foreground, so it reads a hair
+     darker than the background in light mode and a hair lighter in dark mode.
+     Shared by the web search card and tool-call group. */
+  --card-surface: color-mix(in oklab, var(--background) 98.5%, var(--foreground));
+  /* The header row every section draws directly under the titlebar: toolbars,
+     rail headers, pane headers, the chat header. One height so the rules line
+     up across adjacent panes; the Spaces header set the standard. */
+  --rowboat-header: 64px;
+  --rowboat-panel: var(--hub-sidebar);
+  /* Second-level rail (e.g. the Spaces topics rail): one step lighter than
+     the main sidebar so adjacent rails read as distinct layers. */
+  --rowboat-panel-soft: #f8faff;
+  --rowboat-raised: var(--card);
+  --rowboat-wash: var(--hub-wash);
+  --rowboat-hairline: #dfe6f0;
+  --rowboat-command: var(--primary);
+  --rowboat-attention: var(--destructive);
+  --rowboat-shadow: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 12px 32px rgba(0, 0, 0, 0.1), 0 4px 12px rgba(0, 0, 0, 0.05);
+  --rowboat-shadow-soft: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 8px 24px rgba(0, 0, 0, 0.06);
+  /* Language extensions */
+  --rowboat-link: var(--primary);
+  --rowboat-success: var(--hub-success);
+  --rowboat-git: var(--primary);
+  --rowboat-bubble: #0d0d0d;
+  --rowboat-bubble-foreground: #ffffff;
+  --rowboat-ink-secondary: #5c6b84;
+  /* Spaces stream — the multiplayer dialect (team chat only). Its link ink
+     is a teal-leaning navy, not the app-wide blue. */
+  --stream-link: var(--primary);
+  --stream-mention-wash: var(--hub-wash);
+  --stream-you-wash: var(--hub-amber-wash);
+  --stream-you-ink: var(--hub-amber);
+  /* The unread badge's dot when something is for you (sidebar, rail). Red is
+     the one hue reserved for "someone wants you"; nothing else in Spaces uses it. */
+  --stream-alert: var(--destructive);
+}
+:root[data-accent=teal] { --primary: var(--hub-teal); }
+:root[data-accent=violet] { --primary: var(--hub-violet); }
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --background: #10151f;
+  --foreground: #e8eef9;
+  --hub-sidebar: #151d2a;
+  --card: #1d2839;
+  --popover: #1b2534;
+  --muted: #243044;
+  --muted-foreground: #a0aec5;
+  --rowboat-ink-secondary: #b1bfd3;
+  --border: #2c394d;
+  --rowboat-hairline: #2e3b50;
+  --input: #40516a;
+  --primary-foreground: #091222;
+  --hub-blue: #93b5ff;
+  --hub-violet: #c2a5ff;
+  --hub-teal: #5bdec6;
+  --hub-amber: #ffbf70;
+  --hub-amber-wash: #402f24;
+  --hub-success: #66dbba;
+  --destructive: #ff929a;
+  --hub-wash: color-mix(in srgb, var(--primary) 15%, var(--hub-sidebar));
+  --hub-rail: #0d121c;
+  --sidebar-accent: #d0e2ff0f;
+  --accent: #d0e2ff12;
+  --scrollbar-thumb: #41526c;
+  --scrollbar-thumb-hover: #697f9f;
+  --rowboat-panel-soft: #121a27;
+  --rowboat-bubble: var(--card);
+  --rowboat-shadow: 0 0 0 1px #ffffff14, 0 16px 44px #0006;
+  --rowboat-shadow-soft: 0 1px 4px #0003, 0 6px 16px #0002;
+  --hub-shadow: var(--rowboat-shadow-soft);
+  --workbench-scrim: #020714a6;
+}

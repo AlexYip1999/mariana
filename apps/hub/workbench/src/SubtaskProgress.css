@@ -1,0 +1,58 @@
+.subtask-live {
+    container: subtask / inline-size;
+    border: 1px solid var(--border); border-radius: 9px;
+    background: var(--card-surface); overflow: hidden;
+}
+.subtask-overview, .subtask-line { display: flex; gap: 5px 9px; align-items: center; }
+.subtask-overview {
+    flex-wrap: wrap; padding: 7px 10px; background: var(--stream-mention-wash);
+    font-weight: 500; color: var(--stream-link);
+}
+.subtask-overview > span:first-of-type { margin-inline-end: auto; }
+.subtask-row { padding: 7px 11px; border-top: 1px solid var(--border); }
+.subtask-row[data-depth="2"] { margin-inline-start: 18px; }
+.subtask-row b, .subtask-history b { font-weight: 550; color: var(--foreground); }
+.subtask-engine {
+    font-size: 11px; max-width: 50%; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+}
+.subtask-state {
+    margin-inline-start: auto; font-size: 11px; display: flex;
+    align-items: center; gap: 6px; flex: none; font-weight: 500;
+}
+.subtask-state::before {
+    content: ''; background: currentColor; width: 6px; height: 6px;
+    border-radius: 50%; opacity: 0.5;
+}
+.subtask-row:is([data-kind=started], [data-kind=planning], [data-kind=reviewing], [data-kind=synthesizing]) .subtask-state {
+    color: var(--stream-link);
+}
+.subtask-row[data-attempt="2"] .subtask-state, .subtask-row[data-kind=returned] .subtask-state { color: var(--stream-you-ink); }
+.subtask-row:is([data-kind=reported], [data-kind=accepted]) .subtask-state { color: var(--hub-success); }
+.subtask-row[data-kind=failed] .subtask-state { color: var(--stream-alert); }
+.subtask-row[data-kind] .subtask-state::before { opacity: 1; }
+.subtask-goal {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden; color: var(--foreground);
+}
+.subtask-row .dispatch-feedback {
+    background: var(--stream-you-wash); padding: 3px 8px; border-radius: 5px;
+}
+.subtask-history ol {
+    margin: 5px 0; max-height: min(42dvh, 340px); overflow: auto;
+    scrollbar-width: thin; overscroll-behavior: contain;
+}
+.subtask-history ol li {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px;
+    padding: 5px 0; border-top: 1px solid var(--border);
+}
+.subtask-history time { font-variant-numeric: tabular-nums; font-size: 11px; }
+.subtask-history [data-kind=returned] b { color: var(--stream-you-ink); }
+.subtask-history :is([data-kind=failed], [data-kind=rejected]) b { color: var(--stream-alert); }
+.subteam-run.order-progress { margin: 0; padding-block: 0; border: 0; }
+.order-progress > .subtask-history { margin-top: 0; }
+@container subtask (max-width: 26rem) {
+    .subtask-overview > span:first-of-type { flex: 1 1 80%; }
+    .subtask-engine { max-width: 30%; }
+    .subtask-line { gap: 6px; }
+}

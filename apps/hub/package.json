@@ -1,0 +1,12 @@
+{
+  "name": "mariana-hub",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "npm --prefix workbench ci --no-fund --no-audit && npm --prefix workbench run build",
+    "start": "node server.mjs",
+    "demo:progress": "node demo-progress.mjs",
+    "test": "node --test tests/*.test.mjs"
+  }
+}

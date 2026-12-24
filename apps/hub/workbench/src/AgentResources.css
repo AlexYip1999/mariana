@@ -1,0 +1,45 @@
+.agent-quick-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.agent-resources-open { justify-self: start; }
+.workbench-dialog:has(> .agent-resources) { width: min(510px, calc(100vw - 28px)); }
+.agent-resources {
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px;
+    font-size: 13px; overflow-wrap: anywhere;
+}
+.agent-resources p { font-size: 12px; color: var(--rowboat-ink-secondary); }
+.agent-resources [role=alert] { color: var(--destructive); }
+.agent-resources [role=status] { color: var(--hub-success); }
+.agent-resources .ar-actions, .agent-resources .ar-owner, .agent-resources .ar-search,
+.agent-resources .ar-list > :is(label, div) {
+    display: flex; gap: 8px; align-items: center; justify-content: space-between;
+}
+.agent-resources .ar-owner { margin-bottom: -7px; }
+.agent-resources .ar-owner small { flex: none; padding: 2px 7px; border-radius: 6px; background: var(--muted); }
+.agent-resources .ar-actions .btn { flex: none; }
+.agent-resources .ar-tabs { display: flex; gap: 4px; background: var(--muted); border-radius: 9px; padding: 3px; }
+.agent-resources .ar-tabs button { flex: 1; border-radius: 7px; padding: 5px 0; color: var(--rowboat-ink-secondary); }
+.agent-resources .ar-tabs span { font-size: 11px; margin-left: 4px; }
+.agent-resources .ar-tabs button[aria-pressed=true] {
+    color: var(--foreground); background: var(--background); box-shadow: 0 1px 3px #0001;
+}
+.agent-resources select, .agent-resources .ar-search {
+    border: 1px solid var(--input); border-radius: 9px; padding: 7px 10px;
+}
+.agent-resources select, .agent-resources input[type=search] { flex: 1; text-overflow: ellipsis; }
+.agent-resources .ar-search svg { color: var(--rowboat-ink-secondary); }
+.agent-resources .ar-list, .agent-resources .ar-preview {
+    max-height: min(285px, 35dvh); overflow: auto; overscroll-behavior: contain;
+}
+.agent-resources .ar-list > :is(label, div) { padding: 9px 4px; }
+.agent-resources .ar-list > :is(label, div) + :is(label, div) { border-top: 1px solid var(--border); }
+.agent-resources .ar-list > label { cursor: pointer; }
+.agent-resources .ar-list > label:hover { background: var(--muted); border-radius: 6px; }
+.agent-resources .ar-list input { accent-color: var(--rowboat-git); flex: none; }
+.agent-resources .ar-list small { max-width: 42%; font-size: 11px; text-align: right; }
+.agent-resources .ar-list span { flex: 1; white-space: pre-wrap; }
+.agent-resources .ar-list button { color: var(--rowboat-ink-secondary); padding: 5px; }
+.agent-resources .ar-list button:hover { color: var(--destructive); }
+.agent-resources .ar-preview { background: var(--muted); padding: 10px; border-radius: 8px; max-height: 15dvh; white-space: pre-wrap; }
+@media (max-width: 460px) {
+    .workbench-dialog:has(> .agent-resources) { padding: 16px; }
+    .agent-resources .ar-actions .btn { padding: 6px 9px; }
+}

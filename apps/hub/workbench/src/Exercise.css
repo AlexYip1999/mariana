@@ -1,0 +1,14 @@
+.exercise-start, .exercise header, .exercise footer, .exercise-roles {
+    display: flex; align-items: center; gap: 10px; justify-content: space-between;
+}
+.exercise-start { color: var(--primary); font-size: 13px; margin-inline: auto; padding: 5px 8px; border-radius: 8px; }
+.exercise-start:hover { background: var(--hub-wash); }
+.exercise { width: min(92vw, 510px); }
+.exercise progress { margin-block: 16px; width: 100%; height: 6px; accent-color: var(--primary); }
+.exercise h2 { font-size: 17px; margin-bottom: 8px; }
+.exercise p, .exercise small { color: var(--rowboat-ink-secondary); line-height: 1.65; }
+.exercise-roles { margin: 18px 0; }
+.exercise-roles > :not(svg) { display: grid; flex: 1; gap: 8px; }
+.exercise-roles span { display: grid; gap: 3px; border-radius: 12px; padding: 12px; font-size: 13px; background: var(--hub-wash); }
+.exercise-roles b { color: var(--primary); }
+.exercise footer { margin-top: 14px; }
