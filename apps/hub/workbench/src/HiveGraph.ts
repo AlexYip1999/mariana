@@ -43,6 +43,7 @@ function orderStatus(step: Step, task: Task, replay: boolean): [Phase, string] |
     if (replay) return
     switch (step.status) {
         case 'succeeded': return ['finished', step.engine === 'offline' ? '模拟交付' : '已交付']
+        case 'waiting_review': return ['waiting', '待人工审阅']
         case 'failed': return ['failed', '执行失败']
         case 'rejected': return ['failed', '拒绝交付']
         case 'cancelled': return ['idle', '已取消']
@@ -136,11 +137,17 @@ export function hiveCells(task: Task, rows: HiveEvent[], replay = false): Cell[]
 // or node details to pull future events/receipts into a historical frame.
 export function replayTask(task: Task, rows: HiveEvent[]): Task {
     const steps = task.steps.map((step, index) => {
-        const { progressId, result, error, delegated, coordination, children, ...plan } = step
+        // Project only the approved plan. Runtime receipt fields can evolve
+        // independently and must never leak into an earlier frame.
+        const { id, nodeId, memberId, profileId, groupId, name, engine, model, nativeTeam, delegation,
+            goal, acceptance, reason, after, inputs, exports, verifier, humanGate, reused } = step
+        const plan = { id, nodeId, memberId, profileId, groupId, name, engine, model, nativeTeam, delegation,
+            goal, acceptance, reason, after, inputs, exports, verifier, humanGate, reused }
         const progress = rows.filter(row => row.orderIndex === index).map(row => row.event)
         const status: Step['status'] = progress.length ? 'running' : 'pending'
         return { ...plan, status, progress }
     })
-    const { result, error, reviewNote, nextId, ...proposal } = task
-    return { ...proposal, steps, result: '', stage: 'running', events: task.events?.filter(e => e.type === 'approved') }
+    const { id, groupId, rootTaskId, planId, mode, planner, text, createdAt, parentId, strategy, rationale, reworkScope } = task
+    return { id, groupId, rootTaskId, planId, mode, planner, text, createdAt, parentId, strategy, rationale, reworkScope,
+        steps, result: '', stage: 'running', events: task.events?.filter(e => e.type === 'approved') }
 }

@@ -667,6 +667,136 @@ test('hive opens the original approval, parallel orders, join and acceptance dia
         assert.deepEqual(errors, [])
     })
 
+test('two browser tabs approving the same verified human gate cause only one downstream execution',
+    { skip: process.platform !== 'win32', timeout: 45000 }, async t => {
+        const { page, hub, dataDir, button } = await workbench(t, async options => {
+            for (const name of ['@agentclientprotocol/codex-acp', '@agentclientprotocol/claude-agent-acp']) {
+                const adapter = path.join(options.home, 'node_modules', name)
+                await mkdir(adapter, { recursive: true })
+                await writeFile(path.join(adapter, 'package.json'), JSON.stringify({ name, bin: 'index.mjs' }))
+                await copyFile(new URL('../../tests/fixtures/verified-acp.mjs', import.meta.url), path.join(adapter, 'index.mjs'))
+            }
+            const env = process.env
+            try {
+                process.env = { SystemRoot: env.SystemRoot, TMP: options.home, TEMP: options.home,
+                    MARIANA_NODE: process.execPath, MARIANA_ACP_ROOT: options.home }
+                return await startHub({ ...options, executable: env.MARIANA_HUB_HOST })
+            } finally { process.env = env }
+        })
+        const token = (await (await fetch(hub.url)).text()).match(/name="hub-token" content="([a-f0-9]+)"/)[1]
+        async function api(op, fields) {
+            const res = await fetch(hub.url + '/api', { method: 'POST', body: JSON.stringify({ op, ...fields }),
+                headers: { origin: hub.url, 'x-hub-token': token, 'content-type': 'application/json' } })
+            const result = await res.json()
+            assert.ok(result.ok, result.error)
+            return result.data
+        }
+        const { projectId, groupId } = await api('project.create', { name: '并发验收', assistant: { name: 'planner', engine: 'codex' } })
+        const { projects } = await api('project.add', { projectId, groupId, name: 'worker', engine: 'claude-code' })
+        const { leadId: plannerId, plannerRevision } = projects[0].groups[0]
+        const { taskId } = await api('project.auto', { projectId, groupId, plannerId, plannerRevision, confirmPlanner: true,
+            requestId: crypto.randomUUID(), schemaVersion: 2, text: 'human-tabs' })
+        const url = hub.url + '/#team/' + projectId + '/' + groupId + '/' + taskId
+        const second = await page.context().newPage()
+        const tabs = [page, second]
+        for (const tab of tabs) tab.on('dialog', d => d.accept())
+        await page.goto(url)
+        await button('批准并开工').click()
+        await button('通过并继续').waitFor()
+        await second.goto(url)
+        await button('通过并继续', second).waitFor()
+        const responses = []
+        let unlock
+        const both = new Promise(resolve => { unlock = resolve })
+        for (const tab of tabs) {
+            await tab.route('**/api', async route => {
+                if (route.request().postDataJSON().op !== 'project.node_review') return route.continue()
+                const response = await route.fetch()
+                responses.push(await response.json())
+                if (responses.length === 2) unlock()
+                await both
+                await route.fulfill({ response })
+            })
+        }
+        await Promise.all(tabs.map(tab => button('通过并继续', tab).click()))
+        await both
+        assert.equal(responses.filter(r => r.ok).length, 1)
+        await button('验收通过').waitFor()
+        await second.reload()
+        await button('验收通过', second).waitFor()
+        const records = await readFile(path.join(dataDir, '..', 'calls.ndjson'), 'utf8')
+        const requests = records.trim().split(/\r?\n/).map(line => JSON.parse(line).req)
+        assert.equal(requests.filter(req => req.action === 'plan').length, 1)
+        assert.deepEqual(requests.filter(req => req.action !== 'plan').map(req => req.order), ['D1','D2'])
+    })
+
+test('partial rework remains approvable in the originating chat after reload', {timeout:40000}, async t=>{
+  const {page,hub,dataDir,button,click,switchTo,createProjectTeam,errors}=await workbench(t)
+  const log=page.getByRole('log',{name:'对话记录'})
+  const toggle=page.getByRole('switch',{name:'团队模式'})
+  const goal='并行开发战斗回放功能和撰写回放说明，然后测试战斗回放'
+  await page.goto(hub.url)
+  await page.getByLabel('对话名称').fill('回放验收')
+  await click('创建对话')
+  await toggle.waitFor()
+  await toggle.click()
+  await click('组织管理')
+  const project=await createProjectTeam()
+  await switchTo('会话')
+  await page.getByRole('combobox',{name:'项目',exact:true}).selectOption({label:project})
+  await page.getByRole('combobox',{name:'工作组'}).selectOption({label:'整个项目'})
+  await page.getByLabel('团队目标',{exact:true}).fill(goal)
+  await click('生成开工方案')
+  await click('批准并开工')
+  await button('验收通过').waitFor()
+  await page.getByText('仅返工指定节点（保留已验收节点）').click()
+  await page.locator('.auto-partial-targets label').filter({hasText:'D3'}).locator('input').check()
+  await page.getByLabel('局部返工意见').fill('补充边界断言')
+  await click('发起局部返工')
+  await log.locator('[data-stage="rejected"]').waitFor()
+  const [child,parent]=JSON.parse(await readFile(path.join(dataDir,'projects.json'),'utf8')).projects[0].tasks
+  assert.ok(parent.conversationId)
+  assert.equal(child.parentId,parent.id)
+  assert.equal(child.conversationId,parent.conversationId)
+  assert.equal(child.stage,'pending')
+  for(const reload of [false,true]){
+    if(reload) await page.reload()
+    await log.locator('[data-task-id="'+child.id+'"]').waitFor()
+    await button('批准并开工').waitFor()
+    assert.equal(await log.locator('[data-task-id]').count(),2)
+  }
+  await click('批准并开工')
+  await button('验收通过').waitFor()
+  assert.deepEqual(errors,[])
+})
+
+test('project pilot switch persists and clarification creates an approvable child', { timeout: 40000 }, async t => {
+    const { page, hub, dataDir, errors, click, button, createProjectTeam } = await workbench(t)
+    await page.goto(hub.url + '/#team')
+    await createProjectTeam()
+    const pilot = page.getByRole('checkbox', { name: /智能派工试点/ })
+    const changed = page.waitForResponse(r => r.url().endsWith('/api') && r.request().postDataJSON().op === 'project.organization')
+    await pilot.click()
+    assert.equal((await changed).status(), 200)
+    await page.reload()
+    await pilot.waitFor()
+    assert.equal(await pilot.isChecked(), true)
+    await click('从这里开始任务')
+    await click('助理拆单')
+    await page.getByRole('textbox', { name: '任务内容' }).fill('帮我处理一下')
+    await click('生成开工方案')
+    await page.getByLabel('补充说明', { exact: true }).fill('开发战斗回放功能')
+    await click('提交澄清并重新拟单')
+    await button('批准并开工').waitFor()
+    const [child, parent] = JSON.parse(await readFile(path.join(dataDir, 'projects.json'), 'utf8')).projects[0].tasks
+    assert.equal(child.schemaVersion, 2)
+    assert.equal(child.parentId, parent.id)
+    assert.equal(parent.stage, 'withdrawn')
+    await click('批准并开工')
+    await button('验收通过').waitFor()
+    assert.deepEqual(errors, [])
+})
+
 test('hive overview distinguishes unrelated projects and links to the exact standalone order', async t => {
     const { page, hub, errors, click, capture } = await workbench(t)
     await page.goto(hub.url + '/#hive')
@@ -2460,5 +2590,111 @@ test('nested autonomous calls require informed consent for both chat and project
         await click('提交开工方案')
         await send('批准并开工', 'project.approve')
         assert.doesNotMatch(JSON.stringify({ prompts, sent }), /PRIVATE_/)
+        assert.deepEqual(errors, [])
+    })
+
+test('recheck and rollback clear only the source feedback after success and keep drafts on failure', async t => {
+    const { page, hub, click, button, errors } = await workbench(t)
+    const groupId = crypto.randomUUID()
+    const member = { id: crypto.randomUUID(), name: '校对', engine: 'offline', instructions: '' }
+    const group = { id: groupId, name: '验收', leadId: member.id, memberIds: [member.id], parentId: null }
+    const task = (text, stage) => ({
+        id: crypto.randomUUID(), groupId, text, stage, revision: crypto.randomUUID(), mode: 'auto',
+        createdAt: new Date().toISOString(), result: '', steps: [{
+            id: 'D1', memberId: member.id, name: member.name, engine: member.engine, groupId, goal: '核对',
+            nodeId: 'node', attemptId: crypto.randomUUID(), after: [], status: 'succeeded',
+            verification: { verifierId: 'check', status: 'passed' },
+        }],
+    })
+    const other = task('另一任务', 'review')
+    const prior = task('历史版本', 'done')
+    const current = task('重验版本', 'verification_error')
+    prior.rootTaskId = current.rootTaskId = prior.id
+    prior.nextId = current.id
+    current.parentId = prior.id
+    current.steps[0].status = 'failed'
+    current.steps[0].verification.status = 'error'
+    const project = { id: groupId, name: group.name, groups: [group], members: [member], tasks: [current, prior, other] }
+    const pathFor = row => hub.url + '/#team/' + groupId + '/' + groupId + '/' + row.id
+    let checks = 0
+    await page.route('**/api', async route => {
+        const input = route.request().postDataJSON()
+        if (!['project.list', 'project.recheck', 'project.rollback'].includes(input.op)) return route.continue()
+        const data = { projects: [project], capabilities: {}, projectId: project.id, groupId, taskId: input.taskId }
+        if (input.op === 'project.recheck') {
+            if (++checks === 1) return route.fulfill({ json: { ok: false, error: '重验请求失败' } })
+            if (checks === 2) current.error = '验收器仍不可用'
+            else {
+                delete current.error
+                current.stage = 'review'
+                current.steps[0].status = 'succeeded'
+                current.steps[0].verification.status = 'passed'
+            }
+        }
+        if (input.op === 'project.rollback') {
+            const child = task('回滚版本', 'pending')
+            child.parentId = current.id
+            current.nextId = data.taskId = child.id
+            current.stage = 'rejected'
+            project.tasks.unshift(child)
+        }
+        await route.fulfill({ json: { ok: true, data } })
+    })
+    const review = page.getByLabel('验收反馈', { exact: true })
+    const revision = page.getByLabel('修改意见', { exact: true })
+    await page.goto(pathFor(other))
+    await review.fill('另一任务的意见')
+    await page.goto(pathFor(current))
+    await revision.fill('保留修改草稿')
+    await click('仅重验此产物')
+    await page.getByText('重验请求失败', { exact: false }).first().waitFor()
+    assert.equal(await revision.inputValue(), '保留修改草稿')
+    await click('仅重验此产物')
+    await page.getByText('验收器仍不可用').first().waitFor()
+    assert.equal(await revision.inputValue(), '保留修改草稿')
+    await click('仅重验此产物')
+    await button('验收通过').waitFor()
+    assert.equal(await review.inputValue(), '')
+    assert.equal(await page.locator('.previous-note').count(), 0)
+    await review.fill('本版未提交意见')
+    await page.locator('.auto-proposal li summary').first().click()
+    await page.getByRole('button', { name: /^回滚到/ }).click()
+    await button('批准并开工').waitFor()
+    await page.goto(pathFor(current))
+    await page.getByRole('heading', { name: current.text }).waitFor()
+    assert.equal(await page.locator('.previous-note').count(), 0)
+    await page.goto(pathFor(other))
+    await review.waitFor()
+    assert.equal(await review.inputValue(), '另一任务的意见')
+    assert.deepEqual(errors, [])
+})
+
+test('workbench renders partial rework UI and preserves reused steps across versions',
+    { timeout: 45000 }, async t => {
+        const { page, hub, errors, click, button, createProjectTeam } = await workbench(t)
+        await page.goto(hub.url + '/#team')
+        await createProjectTeam()
+        await click('从这里开始任务')
+        await click('助理拆单')
+        await page.getByRole('textbox', { name: '任务内容' }).fill('并行开发战斗回放功能和撰写回放说明，然后测试战斗回放')
+        await click('生成开工方案')
+        await click('批准并开工')
+        await button('验收通过').waitFor()
+
+        // Expand partial rework panel and select only D3
+        await page.getByText('仅返工指定节点（保留已验收节点）').click()
+        await page.locator('.auto-partial-targets label').filter({ hasText: 'D3' }).locator('input').check()
+        await page.getByLabel('局部返工意见').fill('补充边界断言')
+        await click('发起局部返工')
+
+        // New version should be pending with D1/D2 reused and D3 pending
+        await button('批准并开工').waitFor()
+        const proposal = page.getByRole('region', { name: '开工方案' })
+        assert.match(await proposal.innerText(), /重跑 1 \/ 复用 2/)
+        assert.match(await proposal.innerText(), /复用上版/)
+        await click('批准并开工')
+        await button('验收通过').waitFor()
+        await click('验收通过')
+        await page.getByText('已验收的交付', { exact: true }).waitFor()
         assert.deepEqual(errors, [])
     })

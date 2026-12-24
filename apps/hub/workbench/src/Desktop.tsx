@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Activity, Bell, ChevronLeft, ChevronRight, Menu, PanelsTopLeft, Search, X } from 'lucide-react'
-import { hubRequest, stages, type Project } from './model'
+import { hubRequest, stages, taskPriority, type Project } from './model'
 
 type Status = {
     conversations: { id: string; name: string }[]
@@ -61,7 +61,7 @@ export function DesktopBar({ tabs, projects, settings, onTask, onTeam, onMission
         window.addEventListener('keydown', shortcut)
         return () => window.removeEventListener('keydown', shortcut)
     }, [])
-    const count = projects.flatMap(p => p.tasks).filter(t => !t.nextId && (t.stage === 'pending' || t.stage === 'review')).length
+    const count = projects.flatMap(p => p.tasks).filter(t => !t.nextId && taskPriority(t) === 0).length
     const destinations: Command[] = []
     for (const chat of status?.conversations ?? []) destinations.push({
         name: chat.name, hint: '会话 · ' + chat.id.slice(-6), action: () => onTask(chat.id),
@@ -150,7 +150,7 @@ function Palette({ tabs, projects, settings, inbox, close, running, onTask, onTe
         return () => { open = false }
     }, [inbox, onTask, running])
     const tasks = projects.flatMap(p => p.tasks.filter(t => !t.nextId &&
-        (!inbox || t.stage === 'pending' || t.stage === 'review')).map(t => ({
+        (!inbox || taskPriority(t) === 0)).map(t => ({
             name: t.text, hint: p.name + ' · ' + stages[t.stage],
             action: () => t.conversationId ? onTask(t.conversationId + '/' + t.id) :
                 onTeam(p.id + '/' + t.groupId + '/' + t.id),

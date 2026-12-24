@@ -47,6 +47,7 @@ export function summarize(snapshot) {
         missions: snapshot.tasks.filter(t => working(t.stage)),
         conversations: snapshot.replies.filter(r => working(r.stage)).map(r => ({ id: r.chatId, name: r.name })),
         active: projects + chats.length + snapshot.sequential,
-        waiting: snapshot.tasks.filter(t => t.stage === 'review' || t.stage === 'pending').length,
+        waiting: snapshot.tasks.filter(t => ['review', 'pending', 'clarification_required', 'waiting_human_review',
+            'contract_ready', 'verification_error'].includes(t.stage)).length,
     }
 }

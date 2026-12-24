@@ -257,7 +257,10 @@ export function Chat({ active, prepare, launch, route, jump, onTask, onRoute, on
         const turn = main.current?.querySelector<HTMLElement>('[data-task-id="' + CSS.escape(choice.id) + '"]')
         const collapsed = turn?.querySelector<HTMLButtonElement>('.team-origin button[aria-expanded=false]')
         const show = () => {
-            const section = turn?.querySelector<HTMLElement>(choice.stage === 'review' ? '.auto-delivery' : '.project-task-card[aria-label="开工方案"]')
+            const section = turn?.querySelector<HTMLElement>(choice.stage === 'review' ? '.auto-delivery' :
+                choice.stage === 'clarification_required' ? '.auto-clarification' :
+                choice.stage === 'waiting_human_review' ? '.auto-node-review' :
+                choice.stage === 'contract_ready' ? '.auto-contract' : '.project-task-card[aria-label="开工方案"]')
             if (!section) return
             section.tabIndex = -1
             section.focus({ preventScroll: true })
@@ -337,7 +340,7 @@ export function Chat({ active, prepare, launch, route, jump, onTask, onRoute, on
             const result = await mutate(action, { ...fields, conversationId: id }, recipients)
             // Keep the new decision visible even when the conversation was in personal mode.
             if (result?.taskId && result.taskId !== fields.taskId && before === location.hash) {
-                if (window.marianaDesktop && (action === 'review' || action === 'revise')) onRoute(id + '/' + result.taskId, true)
+                if (window.marianaDesktop && ['review','revise','rework_partial','rollback','continue'].includes(action)) onRoute(id + '/' + result.taskId, true)
                 else if (focusTask) onRoute(id, true)
             }
             if (result && action === 'auto') setDrafts(prev => ({
@@ -574,7 +577,11 @@ export function Chat({ active, prepare, launch, route, jump, onTask, onRoute, on
                                 <small>{choice.parentId ? '修订版' : '初版'} · {choice.id.slice(-6)} · {choice.steps.length} 张工单 · {scopeName}</small>
                             </span>
                             <button className="btn primary" onClick={inspectDecision}>
-                                {choice.stage === 'review' ? '查看交付并验收' : '核对开工方案'}
+                                {choice.stage === 'review' ? '查看交付并验收' :
+                                    choice.stage === 'clarification_required' ? '补充说明' :
+                                    choice.stage === 'waiting_human_review' ? '审阅节点交付' :
+                                    choice.stage === 'verification_error' ? '查看验收异常' :
+                                    choice.stage === 'contract_ready' ? '查看公共契约' : '核对开工方案'}
                             </button>
                             <button className="btn" aria-expanded={!compact} onClick={() => expandComposer(compact ? token! : '')}>
                                 {!compact ? '收起输入' : draft.personal || draft.goal ? '继续草稿' : '写消息'}

@@ -41,9 +41,9 @@ inline std::string PublicAcpCode(const orchestration::CommandResult& result)
     constexpr std::string_view codes[] = {
         "agreement_required",  "authentication_required", "model_unavailable",     "engine_error",
         "adapter_unavailable", "session/new_failed",      "session/prompt_failed", "tools_disallowed",
-        "input_limit",         "native_unavailable",      "native_unverified",     "native_limit",
-        "native_failed",       "assignment_invalid",      "review_invalid",        "rework_limit",
-        "dispatch_report",
+        "input_limit",         "planner_protocol",        "native_unavailable",    "native_unverified",
+        "native_limit",        "native_failed",           "assignment_invalid",    "review_invalid",
+        "rework_limit",        "dispatch_report",
     };
     for (const auto code : codes)
     {

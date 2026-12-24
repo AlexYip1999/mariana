@@ -111,9 +111,10 @@ export function createProgress(host, capabilities) {
         const chat = id.startsWith('chat-');
         // Multiple orders can report in the same millisecond. Assign this
         // sequence at ingress, before coalescing snapshots for slow readers.
-        let ordinal = 0;
+        let ordinal = Math.max(0, ...steps.flatMap(s => (s.progress ?? []).map(e => e.ordinal ?? 0)));
         const nextOrdinal = () => ++ordinal;
         const channels = steps.map((step, i) => {
+            if (step.reused || (step.status && !active(step))) return;
             if (!step.delegation && !(step.nativeTeam ? capabilities.nativeProgress : !chat && capabilities.orderProgress)) return;
             return {
                 target: step.memberId, order: step.id, parents: roster(step.delegation),

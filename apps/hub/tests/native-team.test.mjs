@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -104,7 +104,7 @@ async function workspace(t) {
             assert.ok(['start', 'stop', 'batch.stop'].includes(op), 'Unexpected host operation ' + op);
         } },
     });
-    return { api: await open(), open, calls, last, recipient, reply };
+    return { api: await open(), open, calls, last, recipient, reply, file: path.join(home, 'hub', 'projects.json') };
 }
 
 test('native mode requires a supported host and live profile, and cannot be enabled by an ordinary workflow', async t => {
@@ -278,3 +278,40 @@ for (const auto of [false, true]) {
         assert.deepEqual(restored[1].steps[0].children, children);
     });
 }
+
+test('reworking a native order keeps child receipts in the prior version through cancellation and migration', async t => {
+    const { api, open, file, calls } = await workspace(t);
+    const { propose } = await project(api);
+    const approval = await propose(true);
+    await api({ ...approval, ...consent });
+    const request = { op: 'project.rework_partial', projectId: approval.projectId, taskId: approval.taskId,
+        targetIds: ['D1'], feedback: '核对日期', requestId: crypto.randomUUID() };
+    const { taskId } = await api(request);
+    await api({ op: 'project.create', name: '无关项目', assistant: { name: '助理' } });
+    const tasks = async run => {
+        const { projects } = await run({ op: 'project.list' });
+        assert.equal(projects.length, 2);
+        const [child, parent] = projects.find(p => p.id === request.projectId).tasks;
+        assert.equal(child.id, taskId);
+        assert.equal(child.steps[0].children, undefined);
+        assert.deepEqual(parent.steps[0].children, children);
+        const nested = parent.observations.filter(o => o.phase === 'child');
+        assert.deepEqual(nested.map(o => o.agentId), children);
+        assert.ok(nested.every(o => o.parentAttemptId === parent.steps[0].attemptId && o.usage === null));
+        return child;
+    };
+    let run = await open();
+    assert.equal((await tasks(run)).stage, 'pending');
+    assert.equal((await run(request)).replayed, true);
+    await run({ op: 'project.cancel', projectId: request.projectId, taskId });
+    assert.equal((await tasks(await open())).stage, 'withdrawn');
+    const records = JSON.parse(await readFile(file, 'utf8'));
+    const damaged = records.projects.find(p => p.id === request.projectId).tasks[0];
+    delete damaged.planId;
+    damaged.steps[0].children = children;
+    await writeFile(file, JSON.stringify(records));
+    run = await open();
+    assert.ok((await tasks(run)).planId);
+    assert.equal((await tasks(await open())).stage, 'withdrawn');
+    assert.equal(calls.filter(c => c.op === 'batch.start').length, 1);
+});

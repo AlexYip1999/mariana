@@ -89,12 +89,15 @@ if(AGENT_CORE_BUILD_ORCHESTRATION)
             "${CMAKE_SOURCE_DIR}/apps/hub/tests/identity.test.mjs"
             "${CMAKE_SOURCE_DIR}/apps/hub/tests/native-team.test.mjs"
             "${CMAKE_SOURCE_DIR}/apps/hub/tests/subteams.test.mjs"
-            "${CMAKE_SOURCE_DIR}/apps/hub/tests/resources.test.mjs" "${CMAKE_SOURCE_DIR}/apps/hub/tests/studio.test.mjs")
+            "${CMAKE_SOURCE_DIR}/apps/hub/tests/resources.test.mjs"
+            "${CMAKE_SOURCE_DIR}/apps/hub/tests/studio.test.mjs"
+            "${CMAKE_SOURCE_DIR}/apps/hub/tests/organization-v2.test.mjs")
         set_tests_properties(agent_hub PROPERTIES TIMEOUT 45)
         if(TARGET agent_connectors)
             add_test(NAME agent_hub_acp COMMAND "${CMAKE_COMMAND}" -E env "MARIANA_HUB_HOST=$<TARGET_FILE:agent-hub-host>"
                 "${AGENT_NODE_EXECUTABLE}" --test "${CMAKE_SOURCE_DIR}/apps/hub/tests/acp.test.mjs"
-                "${CMAKE_SOURCE_DIR}/apps/hub/tests/chat-acp.test.mjs")
+                "${CMAKE_SOURCE_DIR}/apps/hub/tests/chat-acp.test.mjs"
+                "${CMAKE_SOURCE_DIR}/apps/hub/tests/verified-dispatch.test.mjs")
             set_tests_properties(agent_hub_acp PROPERTIES TIMEOUT 45)
             add_test(NAME agent_native_delegation COMMAND "${AGENT_NODE_EXECUTABLE}" --test
                 "${CMAKE_SOURCE_DIR}/tests/native_codex.test.mjs"

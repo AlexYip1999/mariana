@@ -50,12 +50,14 @@ export function beginSubmission(projects, project, input) {
     let digest;
     if (tracked) {
         check(typeof requestId === 'string' && uuid.test(requestId), '缺少有效的任务请求标识，请刷新工作台后重新提交。');
-        if (projects.some(p => p !== project && p.submissions?.[requestId] !== undefined)) {
-            throw new SubmissionConflict('该请求标识已用于其他项目，请核对原任务。');
+        if (projects.some(p => (p !== project && p.submissions?.[requestId] !== undefined) ||
+            p.tasks.some(t => t.decisions?.[requestId]))) {
+            throw new SubmissionConflict('该请求标识已用于其他项目或操作，请核对原任务。');
         }
         const details = op === 'project.auto' ?
             [input.confirmPlanner, input.plannerId, input.plannerModel, input.plannerRevision,
                 input.includeContext, input.contextRevision] : [input.memberIds, input.goals];
+        if (op === 'project.auto' && input.schemaVersion !== undefined) details.push(input.schemaVersion);
         digest = createHash('sha256').update(JSON.stringify([op, projectId, groupId, conversationId, text, details]))
             .digest('base64url');
         const prior = project.submissions?.[requestId];
@@ -73,6 +75,28 @@ export function beginSubmission(projects, project, input) {
     // neither an ID nor a slot. The first save binds the ID before dispatch.
     if (tracked) (project.submissions ??= {})[requestId] = { taskId, digest };
     return { taskId, replayed: false };
+}
+
+// Record the decision on the version being acted on, in the very same write
+// as the transition. A lost response must never start another attempt.
+export function beginDecision(projects, task, input) {
+    if (input.requestId === undefined) return {};
+    check(typeof input.requestId === 'string' && uuid.test(input.requestId), '请求标识无效。');
+    const digest = createHash('sha256').update(JSON.stringify(Object.entries(input)
+        .filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b)))).digest('hex');
+    for (const project of projects) {
+        if (project.submissions?.[input.requestId] !== undefined) throw new SubmissionConflict('请求标识已用于创建任务。');
+        const previous = project.tasks.find(t => t.decisions?.[input.requestId]);
+        if (!previous) continue;
+        const receipt = previous.decisions[input.requestId];
+        if (previous.id !== task.id || receipt.digest !== digest) throw new SubmissionConflict('请求标识已用于不同操作，请核对任务。');
+        return { replayed: true, taskId: receipt.taskId };
+    }
+    const creates = ['project.revise', 'project.rework_partial', 'project.rollback', 'project.continue'].includes(input.op) ||
+        (input.op === 'project.review' && input.decision === 'rework');
+    const taskId = creates ? randomUUID() : task.id;
+    (task.decisions ??= {})[input.requestId] = { digest, taskId };
+    return { taskId };
 }
 
 async function canRelease(project, member, resources) {
@@ -166,6 +190,10 @@ export async function archive(dataDir, project, resources, entire) {
     project.tasks = project.tasks.filter(t => keep.has(t.id));
     // Keep only the used keys for archived work. A delayed retry cannot
     // resurrect it, even after a restart.
+    if (!entire) {
+        for (const task of tasks) for (const key of Object.keys(task.decisions ?? {}))
+            (project.submissions ??= {})[key] = null;
+    }
     if (!entire && project.submissions) {
         for (const [key, entry] of Object.entries(project.submissions)) {
             if (entry && !keep.has(entry.taskId)) project.submissions[key] = null;

@@ -119,12 +119,18 @@ test('mixed ACP and offline workflow requires confirmation and shares only opted
             } while (Date.now() < timeout);
             assert.fail('automatic workflow timed out');
         }
-        for (const text of ['BAD_PLAN', 'PROOFREAD', 'REFUSE', 'HOLD']) {
+        for (const text of ['BAD_PLAN', 'REJECT_PLAN', 'PROOFREAD', 'REFUSE', 'HOLD']) {
             await api('project.auto', { ...scope, ...consent, requestId: crypto.randomUUID(), text });
             const proposal = await latest();
             if (text === 'BAD_PLAN') {
                 assert.equal(proposal.stage, 'failed');
                 assert.equal(proposal.steps.length, 0);
+                continue;
+            }
+            if (text === 'REJECT_PLAN') {
+                assert.equal(proposal.stage, 'rejected');
+                assert.equal(proposal.steps.length, 0);
+                assert.match(proposal.error, /无法为该任务拟定方案/);
                 continue;
             }
             assert.equal(proposal.stage, 'pending', proposal.error);

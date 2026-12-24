@@ -88,3 +88,13 @@
 .previous-note { padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--hub-amber-wash); }
 .previous-note > strong { color: var(--hub-amber); font-size: 13px; }
 .previous-note p { max-height: 120px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 7px 0; }
+.auto-clarification-list { margin: 8px 0 0; padding-left: 1.3em; display: grid; gap: 6px; font-size: 13px; line-height: 1.6; }
+.auto-node-review-item { padding: 10px 0; }
+.auto-node-review-item + .auto-node-review-item { border-top: 1px solid var(--border); }
+.auto-node-review-item > strong { display: block; font-size: 13px; margin-bottom: 4px; }
+.auto-partial-rework { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 13px; }
+.auto-partial-rework > summary { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; color: var(--org-muted); font-weight: 500; }
+.auto-partial-targets { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 10px; }
+.auto-partial-targets label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+.auto-proposal summary small [data-state="waiting_review"] { color: var(--org-state-review); }
+.auto-artifact { max-height: 22rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; background: var(--surface); border-radius: 8px; }

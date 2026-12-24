@@ -189,6 +189,8 @@ export function Workbench({ resume, pin, active, route, onRoute, store, profiles
                         busy={busy} onAdd={add} {...teamActions(project, group, task, save, state?.capabilities.nativeModels)} /> :
                     <Organization project={project} groupId={group.id} profiles={profiles} onChat={onChat} onGroup={id => show(project.id, id)}
                         railToggle={railToggle} attention={attention}
+                        onIntelligent={state?.capabilities.verifiedBatch?.version === 1 || project.intelligent
+                            ? enabled => void save('organization', { enabled }) : undefined}
                         onCreateGroup={() => open('group')} onAdd={add} onTask={() => show(project.id, group.id, 'new')}
                         onSkills={(memberId, skills, profileRevision) => void save('skills', { memberId, skills, profileRevision })}
                         onLeave={(groupId, memberId, successorId) => void save('leave', { groupId, memberId, successorId, confirm: true })}

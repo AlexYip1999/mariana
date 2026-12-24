@@ -24,6 +24,7 @@ class Batch
     Batch& operator=(const Batch&) = delete;
 
     nlohmann::json Snapshot();
+    nlohmann::json ReadArtifact(const nlohmann::json& request);
     void Cancel();
     bool Wait(std::chrono::milliseconds timeout);
 

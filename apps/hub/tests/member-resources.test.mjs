@@ -166,7 +166,9 @@ test('a changed resource snapshot invalidates consent before chat, planning or d
     await api({ op: 'saveMemory', scope: 'member/' + projectId + '/' + memberId, text: '执行要求' });
     await stale({ ...approve, taskId: manual.taskId });
     await stale({ ...approve, taskId: batch.id, revision: batch.revision });
-    await stale({ ...plan, op: 'project.revise', taskId: batch.id, feedback: '补充', contextRevision });
+    const revise = { ...plan, op: 'project.revise', taskId: batch.id, feedback: '补充', contextRevision };
+    await assert.rejects(api(revise), /请求标识已用于创建任务/);
+    await stale({ ...revise, requestId: crypto.randomUUID() });
     const { tasks } = (await api({ op: 'project.list' })).projects[0];
     assert.deepEqual(tasks.map(task => task.stage), ['pending', 'pending']);
     await api({ ...approve, taskId: batch.id, revision: batch.revision, contextRevision: await revision() });

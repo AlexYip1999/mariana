@@ -82,8 +82,11 @@ test('hive keeps native progress unconfirmed until the separate receipt, and mar
 test('replay uses the original plan but isolates the graph and detail pane from later receipts', () => {
     const done = { ...step('D1'), progressId: 'future-stream', children: ['child'], delegated: ['artist'],
         progress: [event(1, 'started', ''), event(2, 'returned', 'artist', { feedback: 'future feedback' })],
+        verification: { status: 'passed', verifiedAt: 'future verification' }, artifactRef: 'future ref',
+        attemptId: 'future attempt', inputDigest: 'future digest', artifactHash: 'future hash',
         coordination: { decisions: [] }, error: 'future error', result: 'future delivery', status: 'succeeded' }
     const task = { id: 'task', steps: [done, step('D2', ['D1'])], stage: 'done', result: 'future result',
+        observations: [{ status: 'future' }], history: [{ status: 'future' }], segment: { id: 'future' },
         reviewNote: 'future review', nextId: 'later', events: [{ type: 'approved' }, { type: 'completed' }] }
     const frame = replayTask(task, hiveEvents(task).slice(0, 1))
     assert.equal(frame.stage, 'running')

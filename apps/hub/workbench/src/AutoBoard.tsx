@@ -10,7 +10,7 @@ type Point = { x: number; y: number }
 type Vertex = Point & { index: number; inputs: number[] }
 const card = 204, gap = 48, pitch = 188, inset = 9
 const tones = {
-    pending: 'proposed', running: 'working', succeeded: 'accepted', reported: 'submitted',
+    pending: 'proposed', running: 'working', waiting_review: 'reviewing', succeeded: 'accepted', reported: 'submitted',
     failed: 'blocked', cancelled: 'cancelled', rejected: 'blocked',
 }
 
@@ -67,6 +67,9 @@ function gate(task: Task, review: boolean) {
         if (task.stage === 'withdrawn') return ['cancelled', '已撤回']
         return ['cancelled', '未开工']
     }
+    if (task.stage === 'waiting_human_review') return ['pending', '待节点审阅']
+    if (task.stage === 'verification_error') return ['pending', '待重新校验']
+    if (task.stage === 'contract_ready') return ['pending', '待拟下游方案']
     if (task.stage === 'review') return ['pending', '待验收']
     if (task.stage === 'done') return ['approved', '已验收']
     if (task.stage === 'rejected' && task.result && task.nextId) return ['cancelled', '已退回修改']
@@ -79,7 +82,9 @@ export function AutoBoard({ task, board, zoom, selected, toggle }: {
 }) {
     if (!task.steps.length) return <div className="auto-graph-empty" ref={board}>
         <ClipboardCheck size={22} />
-        {task.stage === 'planning' ? '助理拟单后将在这里显示任务流程。' : '本次任务未生成工单。'}
+        {task.stage === 'planning' ? '助理拟单后将在这里显示任务流程。'
+            : task.stage === 'clarification_required' ? '当前任务等待你补充澄清信息，补充后将重新生成工单流程。'
+            : '本次任务未生成工单。'}
     </div>
     const { width, height, nodes, paths, children } = diagram(task.steps)
     return <div className="auto-route" style={{ width, height, zoom }} ref={board}>

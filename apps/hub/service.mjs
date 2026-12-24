@@ -15,7 +15,7 @@ function check(valid, message) {
 const safeKey = key => typeof key === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(key) && !key.endsWith('.');
 const live = step => step.members.some(member => member.engine !== 'offline');
 
-export async function createService({ home, dataDir, host }) {
+export async function createService({ home, dataDir, host, verifiers }) {
     const resources = createResources({ home, dataDir });
     const teams = new Map();
     const active = new Map();
@@ -25,7 +25,7 @@ export async function createService({ home, dataDir, host }) {
     const profiles = createProfiles({ dataDir, resources, origins, capabilities });
     const progress = createProgress(host, capabilities);
     host.onDisconnect?.(() => progress.committed('host'));
-    const projects = createProjects({ dataDir, host, capabilities, resources, profiles, progress, hasConversation: id => chats.has(id) });
+    const projects = createProjects({ dataDir, host, verifiers, capabilities, resources, profiles, progress, hasConversation: id => chats.has(id) });
     const chats = createChats({ dataDir, host, capabilities, resources, profiles, progress, detachConversation: projects.detachConversation });
 
     async function origins(id) {

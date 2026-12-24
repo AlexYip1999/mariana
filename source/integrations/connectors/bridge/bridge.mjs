@@ -53,7 +53,7 @@ async function* frames(stdout) {
     throw new Failure('disconnected');
 }
 
-async function exchange({ engine, operation, input, model: selected }, spec) {
+async function exchange({ engine, operation, input, model: selected, artifactReply }, spec) {
     // Claude ACP resolves its startup model before advertising the catalog.
     // Scope the hint to this subprocess and verify the exact selection again
     // after session/new, since the adapter permits fuzzy startup aliases.
@@ -121,7 +121,7 @@ async function exchange({ engine, operation, input, model: selected }, spec) {
                     messageId = update.messageId;
                 }
                 answer += update.content.text;
-                if (answer.length > 128_000) throw new Failure('reply_limit');
+                if (answer.length > (artifactReply === true ? 2_097_152 : 128_000)) throw new Failure('reply_limit');
             }
         }
     }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, readFile, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, realpath, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -248,4 +249,95 @@ test('capacity does not consume approval and a restarted Hub never replays inter
         assert.deepEqual(working.steps.map(s => s.status), ['failed', 'cancelled']);
     }
     assert.deepEqual(calls, ['batch.start', 'batch.start', 'start', 'dispatch']);
+});
+
+test('planner adapter capability negotiation selects envelope mode before dispatch and degrades safely on legacy hosts', async t => {
+    const dataDir = await realpath(await mkdtemp(path.join(tmpdir(), 'mariana-planner-cap-')));
+    t.after(() => rm(dataDir, { recursive: true, force: true, maxRetries: 3 }));
+    const definitions = [];
+    const runWithCaps = async capabilities => {
+        const host = {
+            async call(request) {
+                if (request.op === 'start') definitions.push(request.definition);
+                if (request.op === 'status') {
+                    return { tasks: [{ id: request.task, stage: 'rejected', result: '信息不足，拒绝拟单' }] };
+                }
+                return {};
+            },
+        };
+        const run = createProjects({ dataDir, host, capabilities });
+        const { projectId, groupId, projects } = await run({
+            op: 'project.create', name: '能力协商-' + definitions.length,
+            assistant: { name: '助理', engine: 'codex' },
+        });
+        const { projects: latest } = await run({ op: 'project.add', projectId, groupId, name: '开发', skills: ['开发'] });
+        await run({
+            op: 'project.auto', projectId, groupId, text: '整理需求',
+            requestId: crypto.randomUUID(),
+            plannerRevision: latest[0].groups[0].plannerRevision,
+            plannerId: projects[0].groups[0].leadId, confirmPlanner: true,
+        });
+        return (await run({ op: 'project.list' })).projects.find(p => p.id === projectId).tasks[0];
+    };
+
+    // 1. Legacy host without plannerAdapter -> omits plannerAdapter field, uses legacy envelope prompt.
+    const legacyTask = await runWithCaps({ acp: true });
+    assert.equal(legacyTask.stage, 'rejected');
+    assert.equal(legacyTask.steps.length, 0);
+    assert.equal(definitions[0].plannerAdapter, undefined);
+    assert.match(definitions[0].steps[0].members[0].instructions, /保持宿主规定的外层回复格式/);
+
+    // 2. Host with unsupported plannerAdapter version -> degrades safely to legacy envelope.
+    await runWithCaps({ acp: true, plannerAdapter: { version: 99, schemaVersions: [1] } });
+    assert.equal(definitions[1].plannerAdapter, undefined);
+
+    // 3. Host declaring plannerAdapter v1 with schemaVersions [1] -> enables adapter mode.
+    const adaptedTask = await runWithCaps({ acp: true, plannerAdapter: { version: 1, schemaVersions: [1] } });
+    assert.equal(adaptedTask.stage, 'rejected');
+    assert.deepEqual(definitions[2].plannerAdapter, { version: 1, schemaVersion: 1 });
+    assert.match(definitions[2].steps[0].members[0].instructions, /只返回 \{"steps":\[\.\.\.\]\}/);
+});
+
+test('legacy 0.1.3 pending proposal remains approvable until its assignment changes', async t => {
+    const dataDir = await realpath(await mkdtemp(path.join(tmpdir(), 'mariana-legacy-')));
+    t.after(() => rm(dataDir, { recursive: true, force: true, maxRetries: 3 }));
+    const calls = [];
+    const open = () => createProjects({ dataDir, capabilities: {}, host: { async call(req) {
+        calls.push(req);
+        return { stage: 'done', steps: [{ id: 'D1', status: 'succeeded', result: 'OK' }], events: [] };
+    } } });
+    const api = open();
+    const { projectId, groupId } = await api({ op: 'project.create', name: '升级', assistant: { name: '助理' } });
+    const scope = { projectId, groupId };
+    await api({ op: 'project.add', ...scope, name: '开发', skills: ['开发'] });
+    await api({ op: 'project.auto', ...scope, text: '开发游戏界面', requestId: crypto.randomUUID() });
+    const file = path.join(dataDir, 'projects.json');
+    const records = JSON.parse(await readFile(file, 'utf8'));
+    const [task] = records.projects[0].tasks;
+    const [{ id, memberId, name, engine, goal, acceptance, after, reason }] = task.steps;
+    const fields = [{ id, memberId, name, engine, instructions: '', goal, acceptance, after }];
+    task.revision = createHash('sha256').update(JSON.stringify([projectId, task.id, groupId, task.text, null,
+        fields, [[groupId, reason, ['开发']]]])).digest('hex');
+    for (const key of ['schemaVersion','planId','rootTaskId','observations']) delete task[key];
+    for (const key of ['nodeId','configDigest']) delete task.steps[0][key];
+    await writeFile(file, JSON.stringify(records));
+    const upgraded = open();
+    await upgraded({ op: 'project.list' });
+    const approved = await upgraded({ op: 'project.approve', ...scope, taskId: task.id, revision: task.revision });
+    assert.equal(approved.projects[0].tasks[0].stage, 'review');
+    assert.equal(calls.filter(c => c.op === 'batch.start').length, 1);
+});
+
+test('pilot defaults off and explicit exclusions remove writing assignments', async t => {
+    const { api, current, groups } = await workspace(t);
+    const text = '只修复按钮问题，不需要撰写文案';
+    const normal = await api('auto', { text });
+    assert.equal((await current(normal.taskId)).schemaVersion, 1);
+    await assert.rejects(api('auto', { text, schemaVersion: 99 }), /版本/);
+    await assert.rejects(api('auto', { text, schemaVersion: null }), /版本/);
+    await api('organization', { enabled: true });
+    const trial = await api('auto', { text });
+    const task = await current(trial.taskId);
+    assert.equal(task.schemaVersion, 2);
+    assert.equal(task.steps.some(s => s.memberId === groups[1].memberId), false);
 });

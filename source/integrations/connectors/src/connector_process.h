@@ -22,6 +22,7 @@ struct ProcessRequest
     // Complete stdout lines including LF. All bytes count towards the limit
     // and remain in ProcessResult even when a line is observed.
     std::function<void(std::string_view)> on_line = {};
+    bool artifact_reply = false;
 };
 
 struct ProcessResult
@@ -30,7 +31,7 @@ struct ProcessResult
     std::string output;
 };
 
-// 仅在执行线程调用。标准输入写完后关闭，输出限 1 MiB；取消、超时和传输错误抛出异常。
+// 默认输出限 1 MiB，显式协商的产物回复另计 JSON 转义开销。
 ProcessResult RunProcess(const ProcessRequest& request);
 
 } // namespace agent::connectors::detail

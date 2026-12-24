@@ -24,6 +24,7 @@ const engineErrors = new Map([
     ['session/prompt_failed', '引擎未能处理本轮请求，请检查终端的模型权限和网络连接。'],
     ['tools_disallowed', '本次文本对话不允许使用工具，请改用仅需文字回答的任务。'],
     ['input_limit', '本次发送的任务、职责、资料或前置交付合计超出执行上限，请精简上下文、减少前置依赖或缩小单步范围后重试。'],
+    ['planner_protocol', '助理未按约定格式返回派工方案，未启动执行。请检查助理模型或调整任务后重新拟单。'],
 ]);
 export const engineError = code => engineErrors.get(code);
 

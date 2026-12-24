@@ -24,6 +24,7 @@ type Props = {
     onSession: (id: string) => void
     onLead: (id: string) => void
     onLeave: (groupId: string, memberId: string, successorId?: string) => void
+    onIntelligent?: (enabled: boolean) => void
     onArchive: (entire: boolean) => void
     onChat: (member: Member) => void
     onSkills: (id: string, skills: string[], profileRevision?: string) => void
@@ -242,7 +243,7 @@ function WorkList({ tasks, view, onSession }: { tasks: Task[]; view: View; onSes
 }
 
 function OrganizationNode({ project, profiles, current, view, railToggle, attention, onGroup, onCreateGroup, onAdd, onTask, onSession, onLead,
-    onSkills, onChat, onLeave, onArchive }: Props & {
+    onSkills, onChat, onLeave, onArchive, onIntelligent }: Props & {
     current: Group; view: View
 }) {
     const [seat, setSeat] = useState<Seat>()
@@ -357,6 +358,10 @@ function OrganizationNode({ project, profiles, current, view, railToggle, attent
                     <div className="project-org-detail-title"><GroupIcon aria-hidden /><h2>{current.name}</h2></div>
                     <p className="project-org-detail-meta">{text.node} · {view.roster(current.id).length} 位成员</p>
                     <LeadPicker group={current} view={view} onLead={onLead} />
+                    {root && onIntelligent && <label className="project-org-detail-meta">
+                        <input type="checkbox" checked={!!project.intelligent} onChange={e => onIntelligent(e.target.checked)} />
+                        智能派工试点 · 仅影响新方案
+                    </label>}
                     <div className="project-org-actions">
                         <button type="button" className="btn" onClick={onAdd}><UserRoundPlus aria-hidden />{root ? '添加项目直属岗位' : '添加组内岗位'}</button>
                         {root && project.tasks.length > 0 && <button className="btn" type="button"

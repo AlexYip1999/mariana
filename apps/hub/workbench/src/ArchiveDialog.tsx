@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ChevronRight, ArrowLeft } from 'lucide-react'
+import { Artifact } from './AutoPlan'
 import { Modal } from './Dialogs'
 import { hubRequest, stages, type Archive, type Task, type Member, type Group } from './model'
 import { TaskActivity } from './ActivityFeed'
@@ -50,6 +51,7 @@ export function ArchiveDialog({ entries, close }: { entries: Archive[]; close: (
                         {step.goal && <p>{step.goal}</p>}
                         {step.acceptance && <p>验收条件　{step.acceptance}</p>}
                         {step.result && <p>{step.result}</p>}
+                        {step.artifactRef && <Artifact projectId={record.projectId} archiveId={record.id} task={task} step={step}/>}
                         {step.error && <p>{step.error}</p>}
                     </section>)}
                     {task.result && <section><strong>交付结果</strong><p>{task.result}</p></section>}

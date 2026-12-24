@@ -40,7 +40,14 @@ for await (const line of createInterface({ input: process.stdin })) {
                 });
                 const steps = [step('D1', []), step('D2', ['D1'])];
                 if (request.artifact === 'BAD_PLAN') steps[0].groupId = 'outside';
-                answer = { ...request, decision: 'proposed', evidence: JSON.stringify({ steps }) };
+                const adapted = prompt.includes('Do NOT include order, revision, artifact');
+                if (request.artifact === 'REJECT_PLAN') {
+                    answer = adapted
+                        ? { decision: 'reject', reason: '无法为该任务拟定方案' }
+                        : { ...request, decision: 'reject', evidence: '无法为该任务拟定方案' };
+                } else {
+                    answer = adapted ? { steps } : { ...request, decision: 'proposed', evidence: JSON.stringify({ steps }) };
+                }
             } else {
                 assert.ok(!writer);
                 assert.ok(prompt.includes('WORKER_ONLY'));

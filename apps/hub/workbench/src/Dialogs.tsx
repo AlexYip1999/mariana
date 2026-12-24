@@ -4,7 +4,7 @@ import { useWindowDraft } from './drafts'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { engineLabel } from './Subteam'
-import { engines, shortAgentId, memberScope, skillNames, type AgentProfile, type Group, type Project, type TeamEntry } from './model'
+import { engines, stages, shortAgentId, memberScope, skillNames, type AgentProfile, type Group, type Project, type TeamEntry } from './model'
 
 export type DialogKind = 'project' | 'group' | 'seat' | 'inbox'
 export function Modal({ title, busy, close, children }: {
@@ -91,7 +91,7 @@ export function WorkbenchDialog({ kind, project, group, profiles, acp, busy, err
                 return <li key={task.id}><button type="button" className="project-window-inbox-item" onClick={() => openSession({ project, task })}>
                     <span className="project-window-inbox-main"><span className="project-window-inbox-title">{task.text}</span>
                         <span className="project-window-inbox-origin" title={origin}>{origin} · {task.steps.length} 张工单</span>
-                    </span><small>{task.stage === 'review' ? '待我验收' : '待我批准'}</small>
+                    </span><small>{stages[task.stage]}</small>
                 </button></li>
             })}
             {!inbox.length && <li>暂无待办</li>}

@@ -19,6 +19,7 @@ namespace
 {
 
 constexpr DWORD Chunk = 16 * 1024;
+// The JSON bridge escapes a structured artifact and its reply envelope.
 constexpr std::size_t MaxOutput = 1024 * 1024;
 constexpr std::size_t MaxCommand = 32767;
 
@@ -203,7 +204,7 @@ bool ReadOutput(HANDLE pipe, const ProcessRequest& request, std::string& output,
         }
         Fail("read output");
     }
-    if (output.size() + count > MaxOutput)
+    if (output.size() + count > (request.artifact_reply ? 4 * MaxOutput : MaxOutput))
     {
         throw std::runtime_error("agent process output exceeds 1 MiB");
     }

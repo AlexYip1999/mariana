@@ -237,6 +237,16 @@ class AcpEndpoint final : public AgentEndpoint
             NativeStream stream;
             const auto bridge = Utf8(m_config.bridge);
             detail::ProcessRequest process{m_config.node, {bridge}, m_config.workspace, {}, deadline, stop};
+            if (input && !m_config.native_team && input->find("\"maxArtifactBytes\"") != std::string::npos)
+            {
+                const auto order = Json::parse(*input, nullptr, false);
+                if (order.is_object() && order.contains("order") && order.contains("goal") &&
+                    order.contains("maxArtifactBytes") && order.at("maxArtifactBytes") == 1048576)
+                {
+                    process.artifact_reply = true;
+                    payload["artifactReply"] = true;
+                }
+            }
             if (request && m_config.native_team && m_config.progress)
             {
                 payload["progress"] = true;

@@ -7,8 +7,10 @@ import { validProfileId } from './profiles.mjs';
 import { attachMemberContext, memberIdentity } from './resources.mjs';
 import { jsonFile, projectBytes } from './storage.mjs';
 import { restoreProgress } from './progress.mjs';
+import { createArtifactStore } from './artifacts.mjs';
+import { readDelivery } from './delivery.mjs';
 import {
-    archive, beginSubmission, closed, leaveGroup, readArchive, validateArchives, verifySubmissions, verifyVersions,
+    archive, beginDecision, beginSubmission, closed, leaveGroup, readArchive, validateArchives, verifySubmissions, verifyVersions,
 } from './project-history.mjs';
 
 const engines = ['offline', 'codex', 'claude-code', 'dsh'];
@@ -213,6 +215,26 @@ function restore(data, profiles) {
         const members = validateList(project.members, limits.members);
         const groups = validateList(project.groups, limits.groups);
         validateList(project.tasks, Infinity);
+        // Repair only versions written by the first partial-rework build.
+        // Keep strict validation for unrelated damage and broken links.
+        const byId = new Map(project.tasks.map(t => [t.id, t]));
+        for (const task of project.tasks) {
+            if (task.mode !== 'auto') continue;
+            if (task.stage === 'clarification_required' && task.nextId &&
+                byId.get(task.nextId)?.parentId === task.id && !task.steps?.length) {
+                task.stage = 'withdrawn';
+                interrupted = true;
+            }
+            const parent = byId.get(task.parentId);
+            if (!task.reworkScope || !parent || parent.nextId !== task.id || task.planId) continue;
+            task.planId = 'plan_' + randomUUID();
+            if (parent.conversationId) task.conversationId = parent.conversationId;
+            for (const step of task.steps) {
+                if (step.status === 'succeeded') continue;
+                for (const key of ['children', 'delegated', 'coordination', 'progress', 'progressId']) delete step[key];
+            }
+            interrupted = true;
+        }
         verifyVersions(project.tasks);
         verifySubmissions(project);
         project.members = project.members.map(m => resolveMember(project.id, m, profiles));
@@ -234,7 +256,9 @@ function restore(data, profiles) {
                 (node.memberIds.length ? node.memberIds.includes(node.leadId) : node.leadId === null));
         }
         for (const task of project.tasks) {
-            const extraStages = task.mode === 'auto' ? ['planning', 'review'] : [];
+            const extraStages = task.mode === 'auto'
+                ? ['planning', 'review', 'clarification_required', 'waiting_human_review', 'contract_ready', 'verification_error']
+                : [];
             check(groups.has(task.groupId) && [...terminal, 'pending', 'running', ...extraStages].includes(task.stage) &&
                 typeof task.result === 'string' && typeof task.revision === 'string' &&
                 (task.conversationId === undefined || (typeof task.conversationId === 'string' &&
@@ -247,10 +271,11 @@ function restore(data, profiles) {
                         typeof step.name === 'string' && engines.includes(step.engine) : members.has(step.memberId))));
             for (const step of task.steps) {
                 check(step.profileId === undefined || validProfileId(step.profileId));
-                checkRecord(step, step.status === 'succeeded');
+                const delivered = ['succeeded', 'waiting_review'].includes(step.status) || !!step.receiptVerified;
+                checkRecord(step, delivered);
                 restoreProgress(step);
                 check(step.nativeTeam === undefined || (step.nativeTeam === true && step.engine !== 'offline'));
-                if (step.nativeTeam && step.status === 'succeeded') childrenOf(step);
+                if (step.nativeTeam && delivered) childrenOf(step);
                 else check(step.children === undefined);
             }
             text(task.text, '任务', 8192);
@@ -276,13 +301,33 @@ function restore(data, profiles) {
 
 // All operations, including ticks, run inside the Hub service's ordered queue.
 // A native session lives for one approved task, independent of the saved roster.
-export function createProjects({ dataDir, host, capabilities, resources, hasConversation, profiles, progress }) {
+export function createProjects({ dataDir, host, capabilities, resources, hasConversation, profiles, progress, verifiers }) {
     const file = jsonFile(dataDir, 'projects.json');
+    const recovery = jsonFile(dataDir, 'project-recovery.json');
+    let commitId;
     let projects;
     let archives = [];
     let retry;
     const runs = new Map();
-    const dispatch = createDispatch({ host, capabilities, runs, save, resources, profiles, progress });
+    const store = createArtifactStore({ dataDir });
+    const dispatch = createDispatch({ host, capabilities, runs, save, resources, profiles, progress, store, verifiers });
+    let sweepAt = 0;
+    let storageError;
+
+    async function sweepArtifacts() {
+        try {
+            const steps = projects.flatMap(p => p.tasks.flatMap(t => t.steps));
+            const refs = steps.map(s => s.artifactRef).filter(Boolean);
+            const attempts = projects.flatMap(p => p.tasks.filter(active).flatMap(t =>
+                t.steps.map(s => s.attemptId).filter(Boolean)));
+            await store.sweep({ refs, attempts });
+            sweepAt = Date.now() + 86400000;
+            storageError = undefined;
+        } catch {
+            sweepAt = Date.now() + 60000;
+            storageError = '无法核对产物库，已暂停清理，请检查本机存储。';
+        }
+    }
 
     function resolve(next) {
         return profiles ? next.map(project => ({
@@ -296,10 +341,17 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
             projects = resolve(projects);
             return;
         }
-        const data = await file.read({ version: 1, projects: [] });
+        let data = await file.read({ version: 1, projects: [] });
+        commitId = data.commitId;
+        const journal = await recovery.read(null);
+        // A frozen receipt may replace only the exact snapshot which launched
+        // its batch. Never replay a receipt over another edit or a restored backup.
+        const recover = !!commitId && journal?.base === commitId;
+        if (recover) data = journal.data;
         archives = validateArchives(data?.archives ?? []);
-        if (restore(data, profiles)) await save(data.projects);
+        if (restore(data, profiles) || recover) await save(data.projects);
         else projects = data.projects;
+        if (journal) await recovery.remove().catch(() => {});
     }
 
     async function identities() {
@@ -328,8 +380,13 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
 
     async function flush() {
         if (!retry) return;
-        await file.write(retry.data);
-        publish(resolve(retry.current));
+        const frozen = retry;
+        await file.write(frozen.data);
+        commitId = frozen.data.commitId;
+        publish(resolve(frozen.current));
+        await recovery.remove().catch(() => {});
+        for (const task of frozen.finished) await settle(task);
+        await advanceWaves(frozen.finished);
     }
 
     async function save(next, index = archives) {
@@ -340,7 +397,7 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
             ...project, members: project.members.map(m => m.agentId === undefined ? m :
                 { id: m.id, name: m.name, agentId: m.agentId }),
         }));
-        const data = { version: 1, projects: records, ...(index.length && { archives: index }) };
+        const data = { version: 1, commitId: randomUUID(), projects: records, ...(index.length && { archives: index }) };
         // Drop only uncommitted progress when this optional metadata would
         // keep the delivery from fitting in the existing project store.
         const reserve = records.reduce((total, p) => total + p.tasks.reduce((n, task) => n + outstanding(task), 0), 0);
@@ -362,12 +419,19 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
             // Batch startup can also fail after saving the intent, before
             // the host hands us a session. Its rollback needs the same retry.
             const running = new Set(projects?.flatMap(p => p.tasks.filter(active).map(t => t.id)));
-            const finished = current.flatMap(p => p.tasks).filter(t => running.has(t.id) && !active(t));
+            const finished = current.flatMap(p => p.tasks).filter(t => running.has(t.id) && (!active(t) || t.nextWave));
             if (!finished.length) throw error;
-            retry = { current, data };
-            for (const task of finished) await settle(task);
+            retry = { current, data, finished };
+            try {
+                await recovery.write({ base: commitId, data });
+                for (const task of finished) await settle(task);
+            } catch {
+                // Even the fallback directory is unwritable. Retain both the
+                // frozen in-memory receipts and live host slots until flush.
+            }
             throw new RequestError(saveError);
         }
+        commitId = data.commitId;
         archives = index;
         publish(current);
     }
@@ -423,7 +487,7 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
         // Copy only the few live tasks. Idle historical projects can be much larger.
         const changes = new Map();
         for (const project of source) for (const task of project.tasks) {
-            if (!runs.has(task.id)) continue;
+            if (!runs.has(task.id) || retry?.finished.some(t => t.id === task.id)) continue;
             const updated = structuredClone(task);
             if (task.mode === 'auto') await dispatch.refresh(project, updated);
             else await refresh(updated);
@@ -434,6 +498,18 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
             ...project, tasks: project.tasks.map(task => changes.get(task.id) ?? task),
         })));
         for (const task of changes.values()) await settle(task);
+        await advanceWaves(changes.values());
+    }
+
+    async function advanceWaves(tasks) {
+        // Never start a successor from a volatile snapshot. Each wave uses
+        // the latest committed version, including changes from other projects.
+        for (const task of tasks) {
+            if (!task.nextWave || task.stage !== 'running') continue;
+            const next = structuredClone(projects);
+            const owner = next.find(p => p.tasks.some(t => t.id === task.id));
+            await dispatch.advance(next, owner, owner.tasks.find(t => t.id === task.id));
+        }
     }
 
     async function approve(next, project, task, input) {
@@ -492,6 +568,10 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
                 if (retry) throw new RequestError(saveError);
             }
         }
+        if ((op === 'project.list' || op === 'project.tick') && Date.now() >= sweepAt) {
+            await load();
+            await sweepArtifacts();
+        }
         if (op === 'project.tick') {
             if (runs.size) await load();
             await poll();
@@ -499,6 +579,15 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
         }
         await load();
         if (op === 'project.archived') return readArchive(dataDir, archives, input.id);
+        if (op === 'project.artifact') {
+            const archive = input.archiveId && await readArchive(dataDir, archives, input.archiveId);
+            const owner = archive ? { ...archive, id: archive.projectId } : find(projects, input.projectId);
+            check(owner.id === input.projectId, '产物不属于该项目。');
+            const task = find(owner.tasks, input.taskId);
+            const step = find(task.steps, input.stepId);
+            check(step.artifactRef && step.artifactRef === input.artifactRef, '产物与任务不匹配。');
+            return { content: await readDelivery(store, owner, task, step) };
+        }
         if (op === 'project.list') {
             try { await poll(); }
             catch (error) {
@@ -527,9 +616,13 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
         if (op === 'project.archive' || op === 'project.archiveTasks') {
             check(input.confirm === true, '请先确认归档。');
             const entire = op === 'project.archive';
+            const before = project.tasks;
             const entry = await archive(dataDir, project, resources, entire);
+            const refs = before.filter(t => !project.tasks.includes(t)).flatMap(t => t.steps.map(s => s.artifactRef)).filter(Boolean);
+            if (refs.length) await store.archiveRefs(project.id, refs);
             const kept = entire ? next.filter(p => p !== project) : next;
             await save(kept, [entry, ...archives]);
+            await sweepArtifacts();
             return { projects, projectId: entire ? projects[0]?.id : project.id, archiveId: entry.id };
         }
         let creationId;
@@ -543,12 +636,26 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
                 return { projects, ...selected, groupId: input.groupId, taskId: creationId, replayed: true };
             }
         }
-        if (['project.auto', 'project.review', 'project.revise', 'project.approve', 'project.cancel'].includes(op)) {
+        if (op === 'project.organization') {
+            check(typeof input.enabled === 'boolean');
+            if (input.enabled) check(capabilities.verifiedBatch?.version === 1 &&
+                capabilities.segmentedBatch?.version === 1, '请先升级执行宿主。');
+            project.intelligent = input.enabled;
+            await save(next);
+            return { projects, ...selected, groupId: input.groupId };
+        }
+        if (['project.auto', 'project.review', 'project.revise', 'project.approve', 'project.cancel', 'project.rework_partial',
+            'project.node_review', 'project.continue', 'project.rollback', 'project.recheck'].includes(op)) {
             const task = op === 'project.auto' ? undefined : find(project.tasks, input.taskId);
             if (task && input.conversationId !== undefined) {
                 check(task.conversationId === input.conversationId, '任务不属于当前会话，请刷新。');
             }
             if (!task || task.mode === 'auto') {
+                if (task) {
+                    const decision = beginDecision(next, task, input);
+                    if (decision.replayed) return { projects, ...selected, ...decision, groupId: task.groupId };
+                    creationId = decision.taskId;
+                }
                 const chosen = await dispatch.handle(next, project, input, task, text, creationId);
                 return { projects, ...selected, taskId: chosen.id, groupId: chosen.groupId };
             }
@@ -632,6 +739,7 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
         const result = await handle(input);
         if (result?.projects && archives.length) result.archives = archives;
         if (!result?.projects) return result;
+        if (storageError) result.saveError ??= storageError;
         result.projects = result.projects.map(({ submissions, ...project }) => ({
             ...project,
             groups: project.groups.map(group => {
@@ -639,7 +747,7 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
                 if (!lead || lead.engine === 'offline') return group;
                 return { ...group, plannerRevision: plannerRevision(project, group, lead) };
             }),
-            tasks: project.tasks.map(task => {
+            tasks: project.tasks.map(({ decisions, ...task }) => {
                 if (staleProposal(project, task)) return { ...task, stale: true };
                 const run = runs.get(task.id);
                 if (!run || !progress) return task;

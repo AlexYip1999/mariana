@@ -27,8 +27,8 @@ interface Props extends AutoActions {
     onAdd?: () => void
 }
 
-const stepStatus = { pending: '等待执行', running: '执行中', reported: '已反馈', succeeded: '已完成', failed: '执行失败', rejected: '拒绝交付', cancelled: '已取消' }
-const tone = { pending: 'proposed', running: 'working', reported: 'submitted', succeeded: 'accepted', failed: 'blocked', rejected: 'blocked', cancelled: 'cancelled' }
+const stepStatus = { pending: '等待执行', running: '执行中', waiting_review: '待人工审阅', reported: '已反馈', succeeded: '已完成', failed: '执行失败', rejected: '拒绝交付', cancelled: '已取消' }
+const tone = { pending: 'proposed', running: 'working', waiting_review: 'reviewing', reported: 'submitted', succeeded: 'accepted', failed: 'blocked', rejected: 'blocked', cancelled: 'cancelled' }
 
 export function roster(project: Project, group: Group) {
     // One person can occupy seats in several groups. Use their first position within this branch.
@@ -169,11 +169,13 @@ export function TaskPlan(props: AutoActions & { project: Project; task: Task; in
     const { busy, onApprove, onCancel } = props
     const task = useTaskProgress(props.task)
     const pending = task.stage === 'pending'
-    const external = task.steps.filter(step => step.engine !== 'offline')
+    const external = task.steps.filter(step => step.status === 'pending' && !step.reused && step.engine !== 'offline')
     const summary = window.marianaDesktop && pending && <div className="desktop-approval" aria-label="派工核对">
         <ClipboardCheck size={16}/>
-        <div><strong>{task.steps.length} 张工单 · {external.length ? external.length + ' 张使用外部引擎' : '全部离线模拟'}</strong>
-            <span>{task.mode === 'auto' ? task.steps.filter(s => !s.after?.length).length + ' 张可先开始' : '按工单顺序交接'}
+        <div><strong>{task.steps.length} 张工单 · {external.length ? external.length + ' 张使用外部引擎' :
+                task.steps.some(s => s.reused || s.status === 'succeeded') ? '本次无外部调用' : '全部离线模拟'}</strong>
+            <span>{task.mode === 'auto' ? task.steps.filter(s => s.status === 'pending' && !s.reused &&
+                !s.after?.some(id => !task.steps.some(p => p.id === id && p.status === 'succeeded'))).length + ' 张可先开始' : '按工单顺序交接'}
                 {external.length ? ' · 执行前请核对接收人和资料范围' : ' · 不调用外部模型'}</span>
         </div>
     </div>

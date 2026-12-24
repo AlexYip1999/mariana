@@ -50,6 +50,10 @@ class Host
             capabilities["nativeTeam"] = Session::HasAcp();
             capabilities["subteams"] = true;
             capabilities["autonomous"] = true;
+            capabilities["plannerAdapter"] = {{"version", 1}, {"schemaVersions", Json::array({1, 2})}};
+            capabilities["verifiedBatch"] = {{"version", 1}};
+            capabilities["artifactChannel"] = {{"version", 1}, {"maxArtifactBytes", 1048576}, {"chunkBytes", 16384}};
+            capabilities["segmentedBatch"] = {{"version", 1}};
             if (m_progress)
             {
                 capabilities["progress"] = true;
@@ -145,6 +149,10 @@ class Host
         if (it == m_batches.end())
         {
             throw std::invalid_argument("batch is not running");
+        }
+        if (op == "batch.artifact")
+        {
+            return it->second->ReadArtifact(request);
         }
         if (op == "batch.stop")
         {

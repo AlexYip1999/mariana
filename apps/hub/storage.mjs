@@ -7,6 +7,7 @@ export const projectBytes = 16 * 1024 * 1024;
 const limits = new Map([
     ['resources.json', 1024 * 1024],
     ['projects.json', projectBytes],
+    ['project-recovery.json', projectBytes + 1024],
     ['agents.json', 16 * 1024 * 1024],
     ['chats.json', 16 * 1024 * 1024],
     ['teams.json', 64 * 256 * 1024],
@@ -114,6 +115,9 @@ export function jsonFile(dataDir, name) {
             } catch (error) {
                 resourceError(error);
             }
+        },
+        async remove() {
+            if (await directory(dataDir) && await checkFile(file, limit)) await unlink(file);
         },
         async write(data) {
             try {

@@ -22,6 +22,14 @@ test('execution totals include planning, chat and sequential orders, excluding i
         orders:[], missions:[{stage:'planning'}], conversations:[{id:'a',name:undefined}]})
 })
 
+test('paused project decisions count as waiting without consuming running slots', () => {
+    const tasks = ['pending','review','contract_ready','verification_error','clarification_required',
+        'waiting_human_review','done','withdrawn'].map(stage => ({ stage }))
+    const summary = summarize({ tasks, replies: [], sequential: 0, startedTeams: 0 })
+    assert.equal(summary.waiting, 6)
+    assert.equal(summary.active, 0)
+})
+
 test('real client owns one host, hides to tray, isolates other windows and releases the port', {timeout:60000}, async t => {
     const { app, page, open, capture, env } = await launch(t)
     const url = new URL(page.url()).origin

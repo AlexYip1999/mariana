@@ -2,10 +2,14 @@ import { useCallback, useMemo, useState } from 'react'
 import { HubError, needsAttention, request, type Snapshot } from './model'
 import { confirmResources } from './AgentResources'
 import { useProgressList } from './useProgress'
-import { feedbackKey, keepDraft } from './drafts'
+import { feedbackKey, keepDraft, readDraft } from './drafts'
 import { submission } from './submission'
 
 export type ProjectStore = ReturnType<typeof useProjects>
+
+const taskDecisions = new Set([
+    'approve', 'cancel', 'revise', 'review', 'rework_partial', 'node_review', 'continue', 'rollback', 'recheck',
+])
 
 // Both the conversation and the organization pane use this one snapshot. A
 // response to an older poll must never overwrite a newer approval or revision.
@@ -22,6 +26,9 @@ export function useProjects(refreshAgents: () => Promise<void>) {
         if (!beginWrite()) return
         setBusy(true)
         const before = location.hash
+        const decision = taskDecisions.has(action)
+        const key = decision && typeof input.taskId === 'string' ? feedbackKey(input.taskId) : undefined
+        const draft = key && readDraft(key)
         let refresh = false
         let attempt: Awaited<ReturnType<typeof submission>> | undefined
         try {
@@ -30,14 +37,17 @@ export function useProjects(refreshAgents: () => Promise<void>) {
             }
             if (action === 'auto' || action === 'propose') {
                 const { projectId, groupId, conversationId, text, memberIds, goals } = input
-                attempt = await submission('task', [action, projectId, groupId, conversationId, text, memberIds, goals])
+                attempt = await submission('task', [action, projectId, groupId, conversationId, text, memberIds, goals, input.schemaVersion])
+            } else if (decision) {
+                attempt = await submission('task', [action, input])
             }
             if (before !== location.hash) return
             const result = await request(action, attempt ? { ...input, requestId: attempt.requestId } : input)
             attempt?.acknowledge()
-            if (input.taskId && ['review', 'revise', 'cancel', 'approve'].includes(action)) {
-                keepDraft(feedbackKey(String(input.taskId)))
-            }
+            // A recheck can return a valid snapshot while the verifier is still unavailable.
+            const retryFailed = action === 'recheck' && result.projects.some(project => project.tasks.some(task =>
+                task.id === input.taskId && (task.stage === 'verification_error' || task.stage === 'failed')))
+            if (key && draft && !retryFailed && readDraft(key) === draft) keepDraft(key)
             setState(result)
             setLoadError('')
             if (['create', 'add', 'group', 'skills', 'leave', 'archive'].includes(action)) await refreshAgents()
@@ -48,7 +58,7 @@ export function useProjects(refreshAgents: () => Promise<void>) {
             if (error instanceof HubError && error.status === 409) attempt?.acknowledge()
             // Refresh the directory for the next explicit confirmation while
             // keeping the user's draft. Never resend a paid request here.
-            refresh = ['auto', 'revise', 'review', 'propose'].includes(action)
+            refresh = !!attempt
             throw error
         } finally {
             endWrite(refresh)

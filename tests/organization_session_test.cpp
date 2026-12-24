@@ -13,6 +13,7 @@
 
 #include "../source/hosts/organization/src/acp_code.h"
 #include "../source/hosts/organization/src/offline_work.h"
+#include "../source/hosts/organization/src/planner_adapter.h"
 #include "../source/hosts/organization/src/subteam.h"
 #include "agent/hosts/organization/batch.h"
 #include "agent/hosts/organization/session.h"
@@ -1135,5 +1136,288 @@ TEST_CASE("cancellation suppresses late answers and never starts downstream orde
         CHECK(step["status"] == "cancelled");
         CHECK(step["result"] == "");
     }
+}
+
+TEST_CASE("planner adapter validates configuration, binds host envelope, preserves reject and rejects mixed or duplicate replies")
+{
+    using agent::hosts::organization::ParsePlannerAdapter;
+    using agent::hosts::organization::PlannerAdapterConfig;
+    using agent::hosts::organization::WrapPlannerEndpoint;
+    using agent::orchestration::AgentEndpoint;
+    using agent::orchestration::EndpointRequest;
+    using agent::orchestration::EndpointResult;
+    using agent::orchestration::EndpointStatus;
+
+    auto plannerDef = Json::parse(R"({
+        "id": "planner-1",
+        "name": "项目",
+        "plannerAdapter": { "version": 1, "schemaVersion": 1 },
+        "steps": [{
+            "name": "plan", "role": "planner", "action": "plan", "decision": "proposed",
+            "members": [{ "id": "lead", "label": "助理", "engine": "codex", "instructions": "plan" }]
+        }]
+    })");
+    const auto cfg = ParsePlannerAdapter(plannerDef);
+    REQUIRE(cfg.has_value());
+    CHECK(cfg->version == 1);
+    CHECK(cfg->schema_version == 1);
+    CHECK_NOTHROW(Session::Plan(plannerDef));
+
+    {
+        auto badVersion = plannerDef;
+        badVersion["plannerAdapter"]["version"] = 2;
+        CHECK_THROWS_AS(Session::Plan(badVersion), std::invalid_argument);
+    }
+    {
+        auto badSchema = plannerDef;
+        badSchema["plannerAdapter"]["schemaVersion"] = 99;
+        CHECK_THROWS_AS(Session::Plan(badSchema), std::invalid_argument);
+    }
+    {
+        auto extraKey = plannerDef;
+        extraKey["plannerAdapter"]["extra"] = true;
+        CHECK_THROWS_AS(Session::Plan(extraKey), std::invalid_argument);
+    }
+    {
+        auto offlinePlanner = plannerDef;
+        offlinePlanner["steps"][0]["members"][0]["engine"] = "offline";
+        CHECK_THROWS_AS(Session::Plan(offlinePlanner), std::invalid_argument);
+    }
+    {
+        auto nonPlanner = Definition();
+        nonPlanner["plannerAdapter"] = {{"version", 1}, {"schemaVersion", 1}};
+        CHECK_THROWS_AS(Session::Plan(nonPlanner), std::invalid_argument);
+    }
+
+    class StubEndpoint final : public AgentEndpoint
+    {
+      public:
+        explicit StubEndpoint(std::string payload)
+            : m_payload(std::move(payload))
+        {}
+        EndpointResult Execute(const EndpointRequest&) override
+        {
+            return {EndpointStatus::Succeeded, m_payload, {}, {}, {}, {}, {}};
+        }
+
+      private:
+        std::string m_payload;
+    };
+
+    const Json workflowInput = {
+        {"order", "task-42"},
+        {"revision", 3},
+        {"artifact", "实现看板接口"},
+        {"method", ""},
+        {"action", "plan"},
+        {"evidence", ""},
+    };
+    std::stop_source stop;
+    EndpointRequest req{"task-42/3/plan", "lead", workflowInput.dump(), 5s, stop.get_token()};
+
+    // 1. Valid business JSON -> host binds order, revision, artifact, decision=proposed, evidence.
+    {
+        const std::string body = R"({"steps":[{"id":"D1","groupId":"g1","memberId":"m1","goal":"g","acceptance":"a","reason":"r","after":[]}]})";
+        auto endpoint = WrapPlannerEndpoint(std::make_unique<StubEndpoint>(body), *cfg);
+        const auto res = endpoint->Execute(req);
+        REQUIRE(res.status == EndpointStatus::Succeeded);
+        const auto out = Json::parse(res.content);
+        CHECK(out.at("order") == "task-42");
+        CHECK(out.at("revision") == 3);
+        CHECK(out.at("artifact") == "实现看板接口");
+        CHECK(out.at("decision") == "proposed");
+        CHECK(Json::parse(out.at("evidence").get<std::string>()) == Json::parse(body));
+    }
+
+    // 2. Explicit reject -> host binds decision=reject and preserves reason in evidence.
+    {
+        auto endpoint = WrapPlannerEndpoint(
+            std::make_unique<StubEndpoint>(R"({"decision":"reject","reason":"缺少验收标准"})"), *cfg);
+        const auto res = endpoint->Execute(req);
+        REQUIRE(res.status == EndpointStatus::Succeeded);
+        const auto out = Json::parse(res.content);
+        CHECK(out.at("order") == "task-42");
+        CHECK(out.at("revision") == 3);
+        CHECK(out.at("artifact") == "实现看板接口");
+        CHECK(out.at("decision") == "reject");
+        CHECK(out.at("evidence") == "缺少验收标准");
+    }
+
+    // 3. Reject mixed legacy fields, duplicate keys, extra fields, schemaVersion in v1, blank reject reason, invalid JSON.
+    const std::vector<std::string> invalidPayloads = {
+        R"({"order":"task-42","steps":[{"id":"D1"}]})",
+        R"({"order":"other","revision":99,"artifact":"hijack","decision":"proposed","evidence":"{}"})",
+        R"({"steps":[{"id":"D1"}],"steps":[{"id":"D2"}]})",
+        R"({"steps":[{"id":"D1","id":"D2"}]})",
+        R"({"schemaVersion":1,"steps":[{"id":"D1"}]})",
+        R"({"steps":[]})",
+        R"({"decision":"proposed","steps":[{"id":"D1"}]})",
+        R"({"decision":"reject","reason":"   "})",
+        R"({"decision":"reject","reason":"bad","extra":1})",
+        "not json",
+    };
+    for (const auto& bad : invalidPayloads)
+    {
+        auto endpoint = WrapPlannerEndpoint(std::make_unique<StubEndpoint>(bad), *cfg);
+        const auto res = endpoint->Execute(req);
+        CHECK(res.status == EndpointStatus::Failed);
+        CHECK(res.error == "ACP: planner_protocol");
+    }
+
+    // 4. Cancelled request suppresses reply.
+    {
+        stop.request_stop();
+        EndpointRequest cancelledReq{"task-42/3/plan", "lead", workflowInput.dump(), 5s, stop.get_token()};
+        auto endpoint = WrapPlannerEndpoint(std::make_unique<StubEndpoint>(R"({"steps":[{"id":"D1"}]})"), *cfg);
+        const auto res = endpoint->Execute(cancelledReq);
+        CHECK(res.status == EndpointStatus::Cancelled);
+    }
+
+    // 5. Schema v2 supports plan and clarification, rejects model-supplied nodeId.
+    {
+        PlannerAdapterConfig v2{1, 2};
+        std::stop_source active;
+        EndpointRequest v2req{"task-42/3/plan", "lead", workflowInput.dump(), 5s, active.get_token()};
+        auto clarify = WrapPlannerEndpoint(
+            std::make_unique<StubEndpoint>(
+                R"({"schemaVersion":2,"kind":"clarification","rationale":"缺币种","questions":["请确认结算币种"]})"),
+            v2);
+        const auto res = clarify->Execute(v2req);
+        REQUIRE(res.status == EndpointStatus::Succeeded);
+        const auto out = Json::parse(res.content);
+        CHECK(out.at("decision") == "proposed");
+        CHECK(Json::parse(out.at("evidence").get<std::string>()).at("kind") == "clarification");
+
+        auto forgedNodeId = WrapPlannerEndpoint(
+            std::make_unique<StubEndpoint>(
+                R"({"schemaVersion":2,"kind":"plan","strategy":"single_owner","rationale":"r","steps":[{"id":"D1","nodeId":"forged"}]})"),
+            v2);
+        CHECK(forgedNodeId->Execute(v2req).status == EndpointStatus::Failed);
+    }
+}
+
+TEST_CASE("segmented batch pauses on humanGate without running downstream and reused nodes skip execution")
+{
+    using agent::hosts::organization::Batch;
+    using agent::orchestration::EndpointRequest;
+    using agent::orchestration::EndpointResult;
+    using agent::orchestration::EndpointStatus;
+
+    std::atomic_int d1Calls = 0;
+    std::atomic_int d2Calls = 0;
+    std::atomic_int d3Calls = 0;
+    auto factory = [&](const std::string&) -> std::unique_ptr<agent::orchestration::AgentEndpoint>
+    {
+        class SegEndpoint final : public agent::orchestration::AgentEndpoint
+        {
+          public:
+            SegEndpoint(std::atomic_int& c1, std::atomic_int& c2, std::atomic_int& c3)
+                : m_c1(c1)
+                , m_c2(c2)
+                , m_c3(c3)
+            {}
+            EndpointResult Execute(const EndpointRequest& req) override
+            {
+                if (req.id == "D1") ++m_c1;
+                if (req.id == "D2") ++m_c2;
+                if (req.id == "D3") ++m_c3;
+                const auto payload = Json::parse(req.input);
+                Json reply = {{"order", req.id},
+                              {"decision", "approved"},
+                              {"evidence", "out:" + req.id + (payload.contains("contract") ? ":contract" : "")}};
+                return {EndpointStatus::Succeeded, reply.dump(), {}, {}, {}, {}, {}};
+            }
+
+          private:
+            std::atomic_int& m_c1;
+            std::atomic_int& m_c2;
+            std::atomic_int& m_c3;
+        };
+        return std::make_unique<SegEndpoint>(d1Calls, d2Calls, d3Calls);
+    };
+
+    // Segment 1: D1 has humanGate, D2 is independent parallel, D3 depends on D1 and D2.
+    const Json seg1 = Json::parse(R"({
+        "id": "batch-seg-1",
+        "text": "月报",
+        "contract": "sales@1",
+        "segmented": true,
+        "segment": "seg_1",
+        "steps": [
+            { "id": "D1", "memberId": "m1", "name": "分析师", "engine": "offline", "goal": "算金额", "acceptance": "a", "after": [], "humanGate": true },
+            { "id": "D2", "memberId": "m2", "name": "设计", "engine": "offline", "goal": "做封面", "acceptance": "a", "after": [] },
+            { "id": "D3", "memberId": "m3", "name": "编辑", "engine": "offline", "goal": "汇总", "acceptance": "a", "after": ["D1", "D2"] }
+        ]
+    })");
+    Batch batch1(seg1, factory);
+    REQUIRE(batch1.Wait(5s));
+    const auto snap1 = batch1.Snapshot();
+    CHECK(snap1.at("stage") == "segment_done");
+    CHECK(snap1.at("segment") == "seg_1");
+    CHECK(snap1.at("waitingReview") == Json::array({"D1"}));
+    CHECK(snap1.at("steps")[0].at("status") == "waiting_review");
+    CHECK(snap1.at("steps")[1].at("status") == "succeeded");
+    CHECK(snap1.at("steps")[2].at("status") == "pending");
+    CHECK(d1Calls.load() == 1);
+    CHECK(d2Calls.load() == 1);
+    CHECK(d3Calls.load() == 0);
+
+    // Segment 2: D1 and D2 are reused (pinned), only D3 executes.
+    const Json seg2 = Json::parse(R"({
+        "id": "batch-seg-2",
+        "text": "月报",
+        "contract": "sales@1",
+        "segmented": true,
+        "segment": "seg_2",
+        "steps": [
+            { "id": "D1", "memberId": "m1", "name": "分析师", "engine": "offline", "goal": "算金额", "acceptance": "a", "after": [], "reused": true, "result": "out:D1:contract" },
+            { "id": "D2", "memberId": "m2", "name": "设计", "engine": "offline", "goal": "做封面", "acceptance": "a", "after": [], "reused": true, "result": "out:D2:contract" },
+            { "id": "D3", "memberId": "m3", "name": "编辑", "engine": "offline", "goal": "汇总", "acceptance": "a", "after": ["D1", "D2"] }
+        ]
+    })");
+    Batch batch2(seg2, factory);
+    REQUIRE(batch2.Wait(5s));
+    const auto snap2 = batch2.Snapshot();
+    CHECK(snap2.at("stage") == "done");
+    CHECK(snap2.at("steps")[0].at("reused") == true);
+    CHECK(snap2.at("steps")[1].at("reused") == true);
+    CHECK(snap2.at("steps")[2].at("status") == "succeeded");
+    CHECK(d1Calls.load() == 1);
+    CHECK(d2Calls.load() == 1);
+    CHECK(d3Calls.load() == 1);
+
+    // A verified wave contains only the work authorized for this segment.
+    // D3 retains its approved order id, despite being the first row.
+    Json verified = seg2;
+    verified["verified"] = true;
+    verified["steps"] = Json::array({seg2.at("steps").at(2)});
+    auto& row = verified.at("steps").at(0);
+    row["after"] = Json::array();
+    row["evidence"] = {{"D1", R"({"amount":120})"}};
+    row["nodeId"] = "node_3";
+    row["attemptId"] = "attempt_3";
+    row["artifactChannel"] = true;
+    Batch batch3(verified, factory);
+    REQUIRE(batch3.Wait(5s));
+    const auto receipt = batch3.Snapshot().at("steps").at(0);
+    CHECK(receipt.at("id") == "D3");
+    CHECK(receipt.at("attemptId") == "attempt_3");
+    CHECK(receipt.at("nodeId") == "node_3");
+    CHECK(receipt.at("artifactBytes") == 15);
+    Json read = {{"segment", "seg_2"}, {"nodeId", "node_3"}, {"attemptId", "attempt_3"}, {"offset", 0}};
+    CHECK(batch3.ReadArtifact(read).at("content") == "out:D3:contract");
+    for (const auto* key : {"segment", "nodeId", "attemptId"})
+    {
+        auto wrong = read;
+        wrong[key] = "other";
+        CHECK_THROWS_AS(batch3.ReadArtifact(wrong), std::invalid_argument);
+    }
+    read["offset"] = 15;
+    CHECK_THROWS_AS(batch3.ReadArtifact(read), std::invalid_argument);
+    row["reused"] = true;
+    CHECK_THROWS_AS(Batch(verified, factory), std::invalid_argument);
+    CHECK(d1Calls.load() == 1);
+    CHECK(d2Calls.load() == 1);
+    CHECK(d3Calls.load() == 2);
 }
 } // namespace

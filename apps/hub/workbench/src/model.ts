@@ -2,7 +2,14 @@ export const engines = {
     offline: '离线模拟', codex: 'Codex', 'claude-code': 'Claude Code', dsh: 'DSH',
 }
 export type Engine = keyof typeof engines
-export type Capabilities = { acp: boolean; subteams?: boolean; autonomous?: boolean; nativeTeam?: boolean; nativeModels?: Partial<Record<Engine, string>> }
+export type Capabilities = {
+    acp: boolean; subteams?: boolean; autonomous?: boolean; nativeTeam?: boolean
+    nativeModels?: Partial<Record<Engine, string>>
+    plannerAdapter?: { version: number; schemaVersions?: number[] }
+    artifactChannel?: { version: number; maxArtifactBytes?: number }
+    verifiedBatch?: { version: number }
+    segmentedBatch?: { version: number }
+}
 export const chatScope = (id: string) => 'chat/' + id + '/agent'
 export const memberScope = (project: string, id: string) => 'member/' + project + '/' + id
 
@@ -62,9 +69,18 @@ export type Member = {
 export type Group = {
     id: string; name: string; parentId: string | null; leadId: string | null; memberIds: string[]; plannerRevision?: string
 }
+export type Verification = {
+    verifierId: string
+    verifierVersion?: string
+    status: 'passed' | 'failed' | 'timeout' | 'error' | 'waiting'
+    summary?: string
+    verifiedAt?: string
+}
 export type Task = {
     conversationId?: string
     id: string
+    rootTaskId?: string
+    planId?: string
     groupId: string
     text: string
     createdAt: string
@@ -72,16 +88,34 @@ export type Task = {
     revision?: string
     stale?: boolean
     mode?: 'auto' | 'manual'
+    schemaVersion?: 1 | 2
+    strategy?: 'single_owner' | 'staged_dag' | 'contract_first' | 'parallel_contract' | 'clarification_required'
+    rationale?: string
+    questions?: string[]
+    observations?: { phase: string; engine: string; order?: string; status: string; durationMs?: number | null; usage?: number | null;
+        attemptId: string; requestedModel?: string; actualModel?: string; verification?: string }[]
+    storage?: { projectUsed: number; globalUsed: number; projectLimit: number; globalLimit: number; projectWarning: boolean; globalWarning: boolean }
+    clarification?: { questions: string[]; reason?: string }
+    waitingReview?: string[]
+    reworkScope?: { rerunIds: string[]; reusedIds: string[] }
+    sharedContract?: { version?: string; digest?: string; content?: string }
     planner?: { name: string; engine: Engine; model?: string }
     events?: { type: string; text: string; at: string }[]
     parentId?: string
     nextId?: string
     feedback?: string
     reviewNote?: string
-    stage: 'planning' | 'review' | 'pending' | 'running' | 'done' | 'withdrawn' | 'failed' | 'rejected'
+    stage: 'planning' | 'contract_ready' | 'verification_error' | 'clarification_required' | 'review' | 'waiting_human_review' | 'pending' | 'running' | 'done' | 'withdrawn' | 'failed' | 'rejected'
     steps: (SubtaskProgress & {
         goal?: string
         id?: string
+        nodeId?: string
+        attemptId?: string
+        artifactRef?: string
+        artifactBytes?: number
+        inputs?: { from: string; fields: string[] }[]
+        exports?: { to: string; fields: string[] }[]
+        verifier?: { id: string; version: string; hash?: string; runs?: number }
         groupId?: string
         after?: string[]
         acceptance?: string
@@ -98,25 +132,32 @@ export type Task = {
         delegation?: Delegation
         delegated?: string[]
         coordination?: Coordination
-        status: 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'rejected'
+        humanGate?: boolean
+        reused?: boolean
+        verification?: Verification
+        status: 'pending' | 'running' | 'waiting_review' | 'succeeded' | 'failed' | 'cancelled' | 'rejected'
     })[]
     result: string
     error?: string
 }
-export type Project = { id: string; name: string; groups: Group[]; members: Member[]; tasks: Task[] }
+export type Project = { intelligent?: boolean; id: string; name: string; groups: Group[]; members: Member[]; tasks: Task[] }
 export type TeamEntry = { project: Project; task: Task }
 export type Archive = {
     id: string; name: string; projectId: string; at: string; kind: 'project' | 'tasks'; count: number
 }
 export function taskPriority(task: Task) {
-    if (task.stage === 'pending' || task.stage === 'review') return 0
+    if (task.stage === 'pending' || task.stage === 'review' ||
+        task.stage === 'contract_ready' || task.stage === 'verification_error' ||
+        task.stage === 'clarification_required' || task.stage === 'waiting_human_review') return 0
     if (task.stage === 'planning' || task.stage === 'running') return 1
     return 2
 }
 export const needsAttention = ({ task }: TeamEntry) => taskPriority(task) === 0
 export const inProgress = ({ task }: TeamEntry) => taskPriority(task) === 1
 export const stages: Record<Task['stage'], string> = {
-    planning: '拟单中', pending: '待我批准', running: '执行中', review: '待我验收',
+    contract_ready: '契约已确认', verification_error: '待重新校验',
+    planning: '拟单中', clarification_required: '待澄清', pending: '待我批准', running: '执行中',
+    waiting_human_review: '待节点审阅', review: '待我验收',
     done: '已完成', failed: '执行失败', rejected: '未通过', withdrawn: '已撤回',
 }
 export type Snapshot = {
