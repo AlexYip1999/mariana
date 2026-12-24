@@ -29,7 +29,8 @@ bool ToolRegistry::Register(std::shared_ptr<core::Tool> tool, std::string& error
         error = "tool is null";
         return false;
     }
-    return Register(std::move(tool), DefaultDescriptor(*tool), error);
+    auto descriptor = DefaultDescriptor(*tool);
+    return Register(std::move(tool), std::move(descriptor), error);
 }
 
 bool ToolRegistry::Register(std::shared_ptr<core::Tool> tool, ToolDescriptor descriptor, std::string& error)

@@ -20,6 +20,7 @@ using AgentSessionConfig = AgentProfile;
 class AgentSession
 {
   public:
+    /// 默认采用执行器的观察者注册表。两者都提供注册表时须为同一实例。
     AgentSession(AgentSessionConfig config, std::shared_ptr<AgentExecutor> executor,
                  std::string session_id = std::string(), std::shared_ptr<core::SystemRegistry> systems = nullptr,
                  std::size_t max_records = 128);
@@ -37,14 +38,15 @@ class AgentSession
     const std::string& Id() const;
 
     // 运行期重配置
-    /// 切换 profile；系统提示变更会替换历史中的 System 消息，保留对话轮次。
+    /// 切换 profile；只替换原系统提示，保留历史摘要与对话轮次。
     bool SetProfile(AgentProfile profile);
+    /// 执行器使用另一观察者注册表时返回 false，保留原配置与历史。
     bool Reconfigure(AgentProfile profile, std::shared_ptr<AgentExecutor> executor);
 
   private:
     void AppendSystemPrompt();
     /// 历史超过 MemoryPolicy 阈值时调用 Summarizer 压缩旧轮次；失败静默保留原历史。
-    void CompactIfNeeded();
+    void CompactIfNeeded(const AgentProfile& profile, const core::CallContext& call);
 
     // 会话身份、配置与执行器
     AgentProfile m_profile;

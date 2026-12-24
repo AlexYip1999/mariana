@@ -1,7 +1,5 @@
 #include "agent/runtime/agent_session.h"
 
-#include <algorithm>
-#include <chrono>
 #include <stdexcept>
 #include <utility>
 
@@ -9,6 +7,7 @@
 #include "agent/runtime/execution_id.h"
 #include "agent/runtime/system_notifier.h"
 #include "agent/runtime/turn_executor.h"
+#include "message_size.h"
 
 namespace agent::runtime
 {
@@ -76,28 +75,6 @@ bool PreflightFailure(const AgentProfile& profile, const std::string& user_input
     return false;
 }
 
-/// 估算单条消息的字符数（内容 + tool call 参数）；只用于压缩阈值，不追求精确。
-std::size_t EstimateMessageChars(const core::ChatMessage& message)
-{
-    std::size_t total = message.content.size() + message.tool_call_id.size();
-    for (const core::ToolCall& call : message.tool_calls)
-    {
-        total += call.id.size() + call.name.size() + call.arguments_json.size();
-    }
-    return total;
-}
-
-/// 估算整段会话的字符数，用于判断是否达到压缩阈值。
-std::size_t EstimateConversationChars(const core::Conversation& conversation)
-{
-    std::size_t total = 0;
-    for (const core::ChatMessage& message : conversation.messages)
-    {
-        total += EstimateMessageChars(message);
-    }
-    return total;
-}
-
 /// 是否为压缩写入的摘要 System 消息；用于替换旧摘要而不是累积。
 bool IsSummaryMessage(const core::ChatMessage& message)
 {
@@ -129,28 +106,9 @@ std::vector<std::size_t> UserMessageIndices(const std::vector<core::ChatMessage>
     return indices;
 }
 
-/// 压缩调用的 deadline：沿用本轮的 turn_timeout_ms，避免摘要调用无限阻塞。
-core::CallContext MakeCompactionCall(const AgentProfile& profile)
-{
-    const int timeout_ms = profile.turn_timeout_ms > 0 ? profile.turn_timeout_ms : 30000;
-    core::CallContext call;
-    call.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    return call;
-}
-
-/// 历史字符数达到阈值才压缩；policy 未启用或阈值为 0 时恒为 false。
-bool ShouldCompact(const AgentProfile& profile, const core::Conversation& conversation)
-{
-    const MemoryPolicy& policy = profile.memory_policy;
-    if (!policy.enable_compaction || policy.compact_trigger_chars == 0)
-    {
-        return false;
-    }
-    return EstimateConversationChars(conversation) >= policy.compact_trigger_chars;
-}
-
 /// 把旧轮次压成一条摘要 System 消息；成功时替换 conversation。
-bool TryCompact(const AgentProfile& profile, core::Summarizer& summarizer, core::Conversation& conversation)
+bool TryCompact(const AgentProfile& profile, const core::CallContext& call, core::Summarizer& summarizer,
+                core::Conversation& conversation)
 {
     // 切分点：保留最近 N 个 user turn 原文，更早的轮次交给摘要器。
     const MemoryPolicy& policy = profile.memory_policy;
@@ -163,24 +121,28 @@ bool TryCompact(const AgentProfile& profile, core::Summarizer& summarizer, core:
     }
     const std::size_t split = user_indices[user_indices.size() - keep];
 
-    // 保留非摘要的前导 System 消息（system prompt），旧摘要稍后替换。
-    std::vector<core::ChatMessage> prefix;
-    for (std::size_t index = 0; index < system_end; ++index)
-    {
-        if (!IsSummaryMessage(conversation.messages[index]))
-        {
-            prefix.push_back(conversation.messages[index]);
-        }
-    }
-
-    // 只压缩切分点之前的旧轮次；字符上限与 deadline 由 MemoryPolicy/Profile 决定。
+    // 上次摘要与本次移除的旧轮次一起归纳。系统提示留在原位，永不送入摘要器。
     core::SummaryRequest request;
     request.scope = policy.recall_scopes.empty() ? core::MemoryScope{} : policy.recall_scopes.front();
     request.max_chars = policy.compact_summary_max_chars;
-    request.call = MakeCompactionCall(profile);
-    request.turns.assign(conversation.messages.begin() + static_cast<std::ptrdiff_t>(system_end),
+    request.call = call;
+    std::vector<core::ChatMessage> prefix;
+    for (std::size_t index = 0; index < system_end; ++index)
+    {
+        const auto& message = conversation.messages[index];
+        const bool is_prompt = index == 0 && message.content == profile.system_prompt;
+        if (!is_prompt && IsSummaryMessage(message))
+        {
+            request.turns.push_back(message);
+        }
+        else
+        {
+            prefix.push_back(message);
+        }
+    }
+    request.turns.insert(request.turns.end(), conversation.messages.begin() + static_cast<std::ptrdiff_t>(system_end),
                          conversation.messages.begin() + static_cast<std::ptrdiff_t>(split));
-    if (request.turns.empty())
+    if (call.Interruption() != core::CallError::None)
     {
         return false;
     }
@@ -195,13 +157,17 @@ bool TryCompact(const AgentProfile& profile, core::Summarizer& summarizer, core:
     {
         return false;
     }
-    if (!result.ok || result.summary.empty())
+    if (!result.ok || call.Interruption() != core::CallError::None)
     {
         return false;
     }
     if (request.max_chars > 0 && result.summary.size() > request.max_chars)
     {
         result.summary.resize(core::Utf8PrefixSize(result.summary, request.max_chars));
+    }
+    if (result.summary.empty())
+    {
+        return false;
     }
 
     // 用摘要替换旧轮次：前导 System 保持原序，最近 keep 轮保留原文。
@@ -226,12 +192,21 @@ AgentSession::AgentSession(AgentSessionConfig config, std::shared_ptr<AgentExecu
     : m_profile(std::move(config))
     , m_executor(std::move(executor))
     , m_session_id(session_id.empty() ? ExecutionId::NewSession() : std::move(session_id))
-    , m_systems(systems ? std::move(systems) : std::make_shared<core::SystemRegistry>())
+    , m_systems(std::move(systems))
     , m_max_records(max_records)
 {
     if (!m_executor)
     {
         throw std::invalid_argument("session requires an executor");
+    }
+    const auto executor_systems = m_executor->SystemRegistry();
+    if (m_systems && executor_systems && m_systems != executor_systems)
+    {
+        throw std::invalid_argument("session and executor use different SystemRegistry instances");
+    }
+    if (!m_systems)
+    {
+        m_systems = executor_systems ? executor_systems : std::make_shared<core::SystemRegistry>();
     }
     m_conversation.session_id = m_session_id;
     AppendSystemPrompt();
@@ -329,38 +304,39 @@ AgentRunResult AgentSession::Send(const std::string& user_input, const RunOption
         }
     }
 
-    CompactIfNeeded();
+    if (execution.history)
+    {
+        CompactIfNeeded(profile, context.call);
+    }
 
     SystemNotifier(*m_systems).TurnFinished(execution.result.ToEvent());
     return execution.result;
 }
 
-void AgentSession::CompactIfNeeded()
+void AgentSession::CompactIfNeeded(const AgentProfile& profile, const core::CallContext& call)
 {
-    const std::shared_ptr<core::Summarizer> summarizer = m_executor ? m_executor->Summarizer() : nullptr;
+    const auto& policy = profile.memory_policy;
+    if (!policy.enable_compaction || policy.compact_trigger_chars == 0 || call.Interruption() != core::CallError::None)
+    {
+        return;
+    }
+    const auto summarizer = m_executor->Summarizer();
     if (!summarizer)
     {
         return;
     }
 
     // 先复制快照，在锁外执行可能阻塞的摘要调用，最后回写；Turn 串行由 m_running 保证。
-    AgentProfile profile;
     core::Conversation snapshot;
     {
         std::lock_guard state_lock(m_state_mutex);
-        profile = m_profile;
-        if (!profile.memory_policy.enable_compaction)
+        if (detail::MessagesBytes(m_conversation.messages) < policy.compact_trigger_chars)
         {
             return;
         }
         snapshot = m_conversation;
     }
-
-    if (!ShouldCompact(profile, snapshot))
-    {
-        return;
-    }
-    if (!TryCompact(profile, *summarizer, snapshot))
+    if (!TryCompact(profile, call, *summarizer, snapshot))
     {
         return;
     }
@@ -423,15 +399,21 @@ bool AgentSession::Reconfigure(AgentProfile profile, std::shared_ptr<AgentExecut
     {
         return false;
     }
+    // 锁外查询宿主执行器。校验通过前不修改 profile、历史或执行器。
+    const auto systems = executor ? executor->SystemRegistry() : nullptr;
+    if (systems && systems != m_systems)
+    {
+        return false;
+    }
     std::lock_guard state_lock(m_state_mutex);
     if (profile.system_prompt != m_profile.system_prompt)
     {
         auto& messages = m_conversation.messages;
-        std::erase_if(messages,
-                      [](const core::ChatMessage& message)
-                      {
-                          return message.role == core::ChatRole::System;
-                      });
+        if (!m_profile.system_prompt.empty() && !messages.empty() && messages.front().role == core::ChatRole::System &&
+            messages.front().content == m_profile.system_prompt)
+        {
+            messages.erase(messages.begin());
+        }
         if (!profile.system_prompt.empty())
         {
             core::ChatMessage system;

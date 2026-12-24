@@ -21,9 +21,10 @@ class ReadFileTool : public core::Tool
     std::string ParametersJson() const override;
     core::ToolResult Execute(const std::string& arguments_json, const core::CallContext& context = {}) override;
 
-  private:
+    /// 直接按工作区相对路径读取，供同一安全策略下的搜索复用。
     core::ToolResult ExecuteRead(const std::string& relative_path) const;
 
+  private:
     WorkspacePathPolicy m_policy;
     std::uintmax_t m_max_read_bytes = 256 * 1024;
 };

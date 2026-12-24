@@ -128,6 +128,39 @@ TEST_CASE("in-memory store recalls by text, tags and scope")
     CHECK(store.Recall(agent::core::MemoryQuery{}).size() == 4);
 }
 
+TEST_CASE("legacy CLI source labels do not suppress explicit topic tags in other scopes")
+{
+    agent::plugins::memory::InMemoryMemoryStore store;
+    std::string error;
+    auto legacy = MakeRecord("cli-1-1", "张三的电话是 13800001111", "cli", "default");
+    legacy.tags = {"cli"};
+    REQUIRE(store.Remember(legacy, error));
+    auto topic = MakeRecord("topic", "Use --version", "agent", "support");
+    topic.tags = {"cli"};
+    REQUIRE(store.Remember(topic, error));
+    REQUIRE(store.Remember(MakeRecord("topic-body", "CLI 使用手册", "cli", "default"), error));
+
+    agent::core::MemoryQuery query;
+    query.text = "检查 CLI 版本";
+    const auto tagged = store.Recall(query);
+    REQUIRE(tagged.size() == 1);
+    CHECK(tagged.front().record.id == "topic");
+    query.scopes = {{"cli", "default"}};
+    query.text = "cli";
+    const auto literal = store.Recall(query);
+    REQUIRE(literal.size() == 1);
+    CHECK(literal.front().record.id == "topic-body");
+    query.text = "张三的电话是什么？";
+    const auto facts = store.Recall(query);
+    REQUIRE(facts.size() == 1);
+    CHECK(facts.front().record.id == "cli-1-1");
+    query.text.clear();
+    query.tags = {"cli"};
+    const auto filtered = store.Recall(query);
+    REQUIRE(filtered.size() == 1);
+    CHECK(filtered.front().record.id == "cli-1-1");
+}
+
 TEST_CASE("in-memory store upserts, forgets and clears scope")
 {
     agent::plugins::memory::InMemoryMemoryStore store;

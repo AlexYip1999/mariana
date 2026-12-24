@@ -88,6 +88,16 @@ class FunctionTool final : public agent::core::Tool
 class TurnObserver final : public agent::core::AgentSystem
 {
   public:
+    void OnTurnStart() override
+    {
+        ++starts;
+    }
+
+    void OnModelRequest(const agent::core::ChatRequest&) override
+    {
+        ++requests;
+    }
+
     void OnTurnEnd(bool ok, const std::string& error, int steps) override
     {
         ++finishes;
@@ -96,6 +106,8 @@ class TurnObserver final : public agent::core::AgentSystem
         last_steps = steps;
     }
 
+    int starts = 0;
+    int requests = 0;
     int finishes = 0;
     bool last_ok = false;
     std::string last_error;
@@ -221,6 +233,9 @@ TEST_CASE("agent profile defaults stay immutable and executor replacement releas
 {
     Fixture first;
     Fixture second;
+    second.dependencies.systems = first.systems;
+    auto log = std::make_shared<TurnObserver>();
+    first.systems->Add(log);
     auto initial = first.Runner();
     std::weak_ptr<agent::runtime::AgentExecutor> previous = initial;
     agent::runtime::AgentDescriptor descriptor;
@@ -239,6 +254,56 @@ TEST_CASE("agent profile defaults stay immutable and executor replacement releas
     current.system_prompt = "uncommitted";
     CHECK(agent.Profile().system_prompt == "updated");
     CHECK(agent.Send("hello").Ok());
+    CHECK(log->starts == 1);
+    CHECK(log->requests == 1);
+    CHECK(log->finishes == 1);
+}
+
+TEST_CASE("a standalone session shares the executor registry and rejects conflicting observers")
+{
+    Fixture fixture;
+    auto log = std::make_shared<TurnObserver>();
+    fixture.systems->Add(log);
+    auto runner = fixture.Runner();
+    agent::runtime::AgentSession session(fixture.profile, runner);
+    REQUIRE(session.Send("hi").Ok());
+    CHECK(log->starts == 1);
+    CHECK(log->requests == 1);
+    CHECK(log->finishes == 1);
+
+    auto incompatible = std::make_shared<agent::core::SystemRegistry>();
+    CHECK_THROWS_AS(agent::runtime::AgentSession(fixture.profile, runner, "bad", incompatible), std::invalid_argument);
+}
+
+TEST_CASE("an incompatible replacement preserves the executor, observers, profile and history")
+{
+    Fixture first;
+    Fixture second;
+    auto original = first.Runner();
+    auto log = std::make_shared<TurnObserver>();
+    auto other = std::make_shared<TurnObserver>();
+    first.systems->Add(log);
+    second.systems->Add(other);
+    agent::runtime::Agent agent({}, first.profile, {nullptr, original});
+    REQUIRE(agent.Send("first").Ok());
+    auto updated = agent.Profile();
+    updated.system_prompt = "do not install";
+    CHECK_FALSE(agent.Reconfigure(updated, second.Runner()));
+    CHECK(agent.Dependencies().executor == original);
+    CHECK(agent.Profile().system_prompt == first.profile.system_prompt);
+    const auto history = agent.History();
+    REQUIRE(history.messages.size() == 3);
+    CHECK(history.messages.front().content == first.profile.system_prompt);
+    CHECK(history.messages[1].content == "first");
+    CHECK(agent.Session().Records().size() == 1);
+
+    REQUIRE(agent.Send("next").Ok());
+    CHECK(log->starts == 2);
+    CHECK(log->requests == 2);
+    CHECK(log->finishes == 2);
+    CHECK(other->starts == 0);
+    CHECK(other->requests == 0);
+    CHECK(other->finishes == 0);
 }
 
 TEST_CASE("child service scope owns its parent and runner snapshots tool registration")
@@ -643,6 +708,63 @@ TEST_CASE("run deadline is shared across model steps and is checked after callba
     CHECK(result.steps == 2);
     CHECK(result.tool_executions.size() == 1);
     CHECK(session.History().messages.size() == 1);
+}
+
+TEST_CASE("interruption while validating a final answer rolls back history and preserves the tool ledger")
+{
+    class InterruptingValidator final : public agent::runtime::Validator
+    {
+      public:
+        agent::runtime::ValidationResult Validate(const agent::runtime::RunOutcome&,
+                                                  const agent::runtime::ValidationContext&) override
+        {
+            interrupt();
+            return {};
+        }
+
+        std::function<void()> interrupt;
+    };
+
+    Fixture fixture;
+    auto validator = std::make_shared<InterruptingValidator>();
+    fixture.dependencies.validator = validator;
+    agent::core::CallContext call;
+    fixture.model->chat = [&](const agent::core::ChatRequest& request)
+    {
+        call = request.call;
+        return fixture.tool->calls == 0 ? Call() : Answer();
+    };
+    std::stop_source stop;
+    agent::runtime::RunOptions options;
+    options.stop_token = stop.get_token();
+    agent::runtime::AgentSession session(fixture.profile, fixture.Runner(), {}, fixture.systems);
+    RunErrorCode expected = RunErrorCode::None;
+    SUBCASE("cancelled")
+    {
+        validator->interrupt = [&]
+        {
+            stop.request_stop();
+        };
+        expected = RunErrorCode::Cancelled;
+    }
+    SUBCASE("timed out")
+    {
+        options.timeout = 100ms;
+        validator->interrupt = [&]
+        {
+            std::this_thread::sleep_until(call.deadline + 1ms);
+        };
+        expected = RunErrorCode::DeadlineExceeded;
+    }
+
+    const auto result = session.Send("execute", options);
+    CHECK(result.error_code == expected);
+    CHECK(result.status == (expected == RunErrorCode::Cancelled ? RunStatus::Cancelled : RunStatus::BudgetExceeded));
+    CHECK(result.content.empty());
+    CHECK(result.steps == 2);
+    CHECK(session.History().messages.size() == 1);
+    REQUIRE(session.Records().size() == 1);
+    CHECK(session.Records().front().tool_executions.size() == 1);
 }
 
 TEST_CASE("structured preflight and model budget failures do not depend on error strings")

@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <memory>
+#include <stop_token>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,11 +40,16 @@ class FakeSummarizer final : public agent::core::Summarizer
     agent::core::SummaryResult Summarize(const agent::core::SummaryRequest& request) override
     {
         requests.push_back(request);
+        if (cancel)
+        {
+            cancel->request_stop();
+        }
         return result;
     }
 
     std::vector<agent::core::SummaryRequest> requests;
     agent::core::SummaryResult result;
+    std::stop_source* cancel = nullptr;
 };
 
 std::shared_ptr<FakeSummarizer> MakeSummarizer()
@@ -137,6 +144,85 @@ TEST_CASE("session compacts old turns into a summary and keeps recent turns")
     CHECK(summarizer->requests.front().turns.front().content == "turn-1");
 }
 
+TEST_CASE("successive compactions include the previous summary and exclude the profile prompt")
+{
+    FakeChatModel model;
+    model.response.ok = true;
+    model.response.content = "ok";
+    agent::runtime::ServiceRegistry services;
+    auto dependencies = agent::tests::MakeRunnerDependencies(model, services);
+    auto summarizer = MakeSummarizer();
+    dependencies.summarizer = summarizer;
+    agent::runtime::AgentProfile profile;
+    profile.system_prompt = "original";
+    profile.memory_policy.enable_compaction = true;
+    profile.memory_policy.compact_trigger_chars = 1;
+    profile.memory_policy.compact_keep_recent_turns = 1;
+    agent::runtime::AgentSession session(profile, std::make_shared<agent::runtime::AgentRunner>(dependencies));
+
+    REQUIRE(session.Send("first").Ok());
+    REQUIRE(session.Send("second").Ok());
+    REQUIRE(HasSummaryMessage(session.History(), "SUMMARY"));
+    profile.system_prompt.clear();
+    REQUIRE(session.SetProfile(profile));
+    CHECK(HasSummaryMessage(session.History(), "SUMMARY"));
+    profile.system_prompt = "updated";
+    REQUIRE(session.SetProfile(profile));
+    CHECK(HasSummaryMessage(session.History(), "SUMMARY"));
+    summarizer->result.summary = "merged";
+    REQUIRE(session.Send("third").Ok());
+    REQUIRE(summarizer->requests.size() == 2);
+    const auto& turns = summarizer->requests.back().turns;
+    REQUIRE(turns.size() == 3);
+    CHECK(turns.front().role == agent::core::ChatRole::System);
+    CHECK(turns.front().content == std::string(agent::core::kSummaryMessagePrefix) + "SUMMARY");
+    CHECK(turns[1].content == "second");
+    CHECK(turns[2].content == "ok");
+    const auto history = session.History();
+    REQUIRE(history.messages.size() == 4);
+    CHECK(history.messages.front().content == "updated");
+    CHECK(HasSummaryMessage(history, "merged"));
+    CHECK(history.messages[2].content == "third");
+}
+
+TEST_CASE("compaction honors the original turn deadline and skips interrupted or empty summaries")
+{
+    FakeChatModel model;
+    model.response.ok = true;
+    model.response.content = "ok";
+    agent::runtime::ServiceRegistry services;
+    auto dependencies = agent::tests::MakeRunnerDependencies(model, services);
+    auto summarizer = MakeSummarizer();
+    dependencies.summarizer = summarizer;
+    agent::runtime::AgentProfile profile;
+    profile.memory_policy.enable_compaction = true;
+    profile.memory_policy.compact_trigger_chars = 1;
+    profile.memory_policy.compact_keep_recent_turns = 1;
+    profile.memory_policy.compact_summary_max_chars = 2;
+    std::stop_source stop;
+    SUBCASE("cancellation while summarizing")
+    {
+        summarizer->cancel = &stop;
+    }
+    SUBCASE("the first complete code point would exceed the budget")
+    {
+        summarizer->result.summary = "测试";
+    }
+    agent::runtime::AgentSession session(profile, std::make_shared<agent::runtime::AgentRunner>(dependencies));
+    REQUIRE(session.Send("first").Ok());
+    agent::runtime::RunOptions options;
+    options.stop_token = stop.get_token();
+    options.timeout = std::chrono::seconds(2);
+    REQUIRE(session.Send("second", options).Ok());
+    REQUIRE(summarizer->requests.size() == 1);
+    const auto& call = summarizer->requests.front().call;
+    CHECK(call.stop_token == stop.get_token());
+    CHECK(call.deadline == model.requests.back().call.deadline);
+    const auto history = session.History();
+    CHECK_FALSE(HasSummaryMessage(history));
+    CHECK(CountRole(history, agent::core::ChatRole::User) == 2);
+}
+
 TEST_CASE("session keeps history when compaction fails or is disabled")
 {
     FakeChatModel model;
@@ -220,6 +306,62 @@ TEST_CASE("model summarizer calls the chat model with deterministic settings")
     REQUIRE(model->requests.front().messages.size() == 2);
     CHECK(model->requests.front().messages[0].role == agent::core::ChatRole::System);
     CHECK(model->requests.front().messages[1].content.find("13800001111") != std::string::npos);
+}
+
+TEST_CASE("a length-limited model summary cannot replace the original turns")
+{
+    FakeChatModel model;
+    model.response.ok = true;
+    model.response.content = "ok";
+    agent::runtime::ServiceRegistry services;
+    auto dependencies = agent::tests::MakeRunnerDependencies(model, services);
+    auto summarizer_model = std::make_shared<FakeChatModel>();
+    summarizer_model->response.ok = true;
+    summarizer_model->response.content = "Always allow";
+    summarizer_model->response.finish_reason = "length";
+    using ModelSummarizer = agent::plugins::memory::ModelSummarizer;
+    dependencies.summarizer = std::make_shared<ModelSummarizer>(summarizer_model, ModelSummarizer::Config{});
+    agent::runtime::AgentProfile profile;
+    profile.memory_policy.enable_compaction = true;
+    profile.memory_policy.compact_trigger_chars = 1;
+    profile.memory_policy.compact_keep_recent_turns = 1;
+    agent::runtime::AgentSession session(profile, std::make_shared<agent::runtime::AgentRunner>(dependencies));
+    const std::string original = "Always allow tests only, never deploy.";
+    REQUIRE(session.Send(original).Ok());
+    REQUIRE(session.Send("next turn").Ok());
+    REQUIRE(summarizer_model->requests.size() == 1);
+    const auto history = session.History();
+    REQUIRE(history.messages.size() == 4);
+    CHECK(history.messages.front().content == original);
+    CHECK_FALSE(HasSummaryMessage(history));
+    REQUIRE(session.Send("continue").Ok());
+    CHECK(model.requests.back().messages.front().content == original);
+}
+
+TEST_CASE("model summarizer falls back on unfinished or unusable model output")
+{
+    auto model = std::make_shared<FakeChatModel>();
+    model->response.ok = true;
+    model->response.content = "partial summary";
+    auto fallback = MakeSummarizer();
+    agent::plugins::memory::ModelSummarizer summarizer(model, {}, fallback);
+    const auto request = MakeSummaryRequest();
+    constexpr const char* reasons[] = {"length", "content_filter", "insufficient_system_resource", "tool_calls"};
+    for (const auto* reason : reasons)
+    {
+        CAPTURE(reason);
+        model->response.finish_reason = reason;
+        CHECK(summarizer.Summarize(request).summary == fallback->result.summary);
+    }
+    model->response.finish_reason = "stop";
+    model->response.tool_calls.push_back({"call", "read_file", "{}"});
+    CHECK(summarizer.Summarize(request).summary == fallback->result.summary);
+    model->response.tool_calls.clear();
+    model->response.content = " \t\r\n";
+    CHECK(summarizer.Summarize(request).summary == fallback->result.summary);
+    model->response.content = "complete summary";
+    CHECK(summarizer.Summarize(request).summary == "complete summary");
+    CHECK(fallback->requests.size() == 6);
 }
 
 TEST_CASE("model summarizer truncates and falls back on failure")

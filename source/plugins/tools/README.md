@@ -29,8 +29,8 @@
 
 - 参数 `{"query":"substring","path":"relative/file-or-dir","max_results":50}`；`query` 必填非空，
   `path` 缺省为 workspace 根，`max_results` 缺省 50；
-- 目录递归扫描并按相对路径排序；跳过 symlink、敏感文件、含 NUL 的二进制文件与超过 256 KiB 的文件；
-- 输出 `relative/path:line: text`（去掉行尾 `\r`）；
-- 命中行数超过 `max_results` 追加 `... (results truncated)`；扫描文件数超过 500 追加 `... (scan truncated)`。
+- 递归搜索默认跳过工作区根目录下的 `build/`、各层 `CMakeFiles/` 和 `node_modules/`。可以用 `path` 直接指定这些目录或其中的文件。宿主还可以单独排除自己的日志和状态文件。
+- 每次最多遍历 16384 个条目，收集 4096 个候选文件，按相对路径排序后用与 `read_file` 相同的策略读取。跳过链接、敏感项、二进制、非 UTF-8 和超过 256 KiB 的文件，默认最多扫描 500 个有效文本文件。扫描不完整时追加 `... (scan truncated)`。
+- 输出 `relative/path:line: text`（去掉行尾 `\r`）。`max_results` 可缩小宿主指定的命中上限。超过命中数或 256 KiB 输出预算会追加 `... (results truncated)`。运行时的工具结果预算仍然有效。
 
 后续写工具、编辑工具、命令执行应复用 `WorkspacePathPolicy`，不要各自实现路径判断。

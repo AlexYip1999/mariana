@@ -4,31 +4,13 @@
 #include <utility>
 #include <vector>
 
+#include "message_size.h"
+
 namespace agent::runtime
 {
 
 namespace
 {
-
-std::size_t EstimateMessageChars(const core::ChatMessage& message)
-{
-    std::size_t total = message.content.size() + message.tool_call_id.size();
-    for (const core::ToolCall& call : message.tool_calls)
-    {
-        total += call.id.size() + call.name.size() + call.arguments_json.size();
-    }
-    return total;
-}
-
-std::size_t EstimateMessagesChars(const std::vector<core::ChatMessage>& messages, std::size_t start)
-{
-    std::size_t total = 0;
-    for (std::size_t index = start; index < messages.size(); ++index)
-    {
-        total += EstimateMessageChars(messages[index]);
-    }
-    return total;
-}
 
 std::vector<core::ChatMessage> BuildTrimmedMessages(const std::vector<core::ChatMessage>& messages,
                                                     std::size_t system_end, std::size_t start)
@@ -45,7 +27,8 @@ std::vector<core::ChatMessage> BuildTrimmedMessages(const std::vector<core::Chat
 std::vector<core::ChatMessage> KeepRecentTurnsPolicy::Prepare(const std::vector<core::ChatMessage>& messages,
                                                               std::size_t max_chars) const
 {
-    if (max_chars == 0 || EstimateMessagesChars(messages, 0) <= max_chars)
+    std::size_t remaining_chars = max_chars == 0 ? 0 : detail::MessagesBytes(messages);
+    if (remaining_chars <= max_chars)
     {
         return messages;
     }
@@ -57,7 +40,6 @@ std::vector<core::ChatMessage> KeepRecentTurnsPolicy::Prepare(const std::vector<
         ++system_end;
     }
 
-    std::size_t remaining_chars = EstimateMessagesChars(messages, 0);
     std::size_t last_user = messages.size();
     for (std::size_t start = system_end; start < messages.size(); ++start)
     {
@@ -69,7 +51,7 @@ std::vector<core::ChatMessage> KeepRecentTurnsPolicy::Prepare(const std::vector<
                 return BuildTrimmedMessages(messages, system_end, start);
             }
         }
-        remaining_chars -= EstimateMessageChars(messages[start]);
+        remaining_chars -= detail::MessageBytes(messages[start]);
     }
 
     // The newest turn stays intact even when it alone exceeds the budget.

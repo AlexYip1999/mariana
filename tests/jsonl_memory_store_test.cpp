@@ -596,6 +596,41 @@ TEST_CASE("jsonl store rejects empty ids without writing")
     CHECK(reopened->Size() == 0);
 }
 
+TEST_CASE("jsonl store never discards unsupported or invalid records just because the final newline is missing")
+{
+    TempDirectory temp;
+    const std::filesystem::path path = temp.Path() / "memory.jsonl";
+    const std::string good = R"({"op":"remember","record":{"id":"m-1","text":"ok"}})";
+    std::vector<std::string> tails;
+    tails.emplace_back(R"({"op":"future","id":"m-1"})");
+    tails.emplace_back(R"({"op":"remember","record":{"id":"m-2","kind":"Future"}})");
+    tails.emplace_back(R"({"op":"remember","record":{"id":"m-2","tags":[42]}})");
+    tails.emplace_back(R"({"op":"forget"})");
+    tails.emplace_back(R"({"op":"clear_scope","scope":false})");
+    tails.emplace_back(R"({"op":invalid})");
+    tails.emplace_back("[]");
+    tails.emplace_back("[");
+    tails.emplace_back(good + '\0' + "more");
+    tails.emplace_back(good + "tru");
+    tails.emplace_back(good + "\"unfinished");
+
+    for (const auto& tail : tails)
+    {
+        CAPTURE(tail);
+        {
+            std::ofstream file(path, std::ios::binary);
+            file << good << '\n' << tail;
+        }
+        std::string error;
+        CHECK(OpenStore(path, error) == nullptr);
+        CHECK(error.find("line 2") != std::string::npos);
+        const std::vector<std::string> original = {good, tail};
+        CHECK(ReadLines(path) == original);
+        CHECK_FALSE(EndsWithNewline(path));
+        CHECK_FALSE(std::filesystem::exists(TempPathOf(path)));
+    }
+}
+
 TEST_CASE("jsonl store ignores a torn trailing line and repairs the file")
 {
     TempDirectory temp;
@@ -800,6 +835,57 @@ TEST_CASE("jsonl store compacts the log and keeps the same state after reopen")
         CheckRecordFields(expected_record, *actual);
     }
 }
+
+TEST_CASE("jsonl store does not overwrite an existing recovery snapshot")
+{
+    TempDirectory temp;
+    const auto path = temp.Path() / "memory.jsonl";
+    std::string error;
+    const auto store = OpenStore(path, error);
+    REQUIRE(store != nullptr);
+    REQUIRE(store->Remember(MakeRecord("one", "ok", "world", "village"), error));
+    const auto original = ReadLines(path);
+    const std::vector<std::string> recovery = {R"({"op":"remember","record":{"id":"old"}})"};
+    WriteLines(TempPathOf(path), recovery);
+    CHECK_FALSE(store->Compact(error));
+    CHECK_FALSE(error.empty());
+    CHECK(ReadLines(TempPathOf(path)) == recovery);
+    CHECK(ReadLines(path) == original);
+}
+
+#ifdef _WIN32
+TEST_CASE("jsonl store preserves the log and continues appending if Windows denies replacement")
+{
+    TempDirectory temp;
+    const auto path = temp.Path() / "memory.jsonl";
+    std::string error;
+    {
+        const auto store = OpenStore(path, error);
+        REQUIRE(store != nullptr);
+        REQUIRE(store->Remember(MakeRecord("one", "old", "world", "village"), error));
+        REQUIRE(store->Remember(MakeRecord("one", "new", "world", "village"), error));
+        const auto original = ReadLines(path);
+        REQUIRE(original.size() == 2);
+
+        // MSVC 的普通读取流允许追加，但不允许在句柄存活时替换文件。
+        {
+            std::ifstream hold(path, std::ios::binary);
+            REQUIRE(hold.is_open());
+            CHECK_FALSE(store->Compact(error));
+            CHECK(error.find("failed to replace") != std::string::npos);
+        }
+        CHECK(ReadLines(path) == original);
+        CHECK_FALSE(std::filesystem::exists(TempPathOf(path)));
+        REQUIRE(store->Remember(MakeRecord("two", "later", "world", "village"), error));
+    }
+    const auto reopened = OpenStore(path, error);
+    REQUIRE(reopened != nullptr);
+    const auto records = reopened->Records();
+    REQUIRE(records.size() == 2);
+    CHECK(records[0].text == "new");
+    CHECK(records[1].text == "later");
+}
+#endif
 
 TEST_CASE("jsonl store auto compacts after enough appended operations")
 {

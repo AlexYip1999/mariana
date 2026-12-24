@@ -1206,6 +1206,93 @@ TEST_CASE("provider context respects max_context_chars budget")
     CHECK(injected_size <= 80 - 13);
 }
 
+TEST_CASE("multi-step requests reuse memory and context but rebudget injections after each tool batch")
+{
+    class Memory final : public agent::core::MemoryStore
+    {
+      public:
+        std::vector<agent::core::MemoryHit> Recall(const agent::core::MemoryQuery&) override
+        {
+            ++calls;
+            agent::core::MemoryHit hit;
+            hit.record.text = "hi";
+            return {hit};
+        }
+
+        bool Remember(const agent::core::MemoryRecord&, std::string&) override
+        {
+            return false;
+        }
+
+        bool Forget(const std::string&, std::string&) override
+        {
+            return false;
+        }
+
+        bool ClearScope(const agent::core::MemoryScope&, std::string&) override
+        {
+            return false;
+        }
+
+        int calls = 0;
+    };
+
+    FakeChatModel model;
+    agent::core::ChatResponse tool;
+    tool.ok = true;
+    tool.tool_calls.push_back({"i", "echo", "{}"});
+    model.responses.push_back(tool);
+    tool.tool_calls.front().id = "j";
+    tool.content = std::string(20, 'a');
+    model.responses.push_back(tool);
+    tool.tool_calls.front().id = "k";
+    tool.content = std::string(80, 'a');
+    model.responses.push_back(tool);
+    model.response.ok = true;
+    model.response.content = "done";
+    auto services = MakeServices();
+    auto tools = std::make_shared<agent::runtime::ToolRegistry>();
+    std::string error;
+    REQUIRE(tools->Register(std::make_shared<FakeTool>("echo"), error));
+    services.Set<agent::runtime::ToolRegistry>(tools);
+    auto dependencies = agent::tests::MakeRunnerDependencies(model, services);
+    auto provider = std::make_shared<FakeContextProvider>();
+    provider->result.context_json = "abc你好" + std::string(80, 'x');
+    auto memory = std::make_shared<Memory>();
+    dependencies.memory = memory;
+    dependencies.context_provider = provider;
+    auto profile = MakeConfig();
+    profile.tool_names = {"echo"};
+    profile.max_context_chars = 80;
+    profile.memory_policy.enable_recall = true;
+    agent::runtime::AgentSession session(profile, std::make_shared<agent::runtime::AgentRunner>(dependencies));
+
+    REQUIRE(session.Send("hello").Ok());
+    CHECK(memory->calls == 1);
+    REQUIRE(provider->requests.size() == 1);
+    CHECK(provider->requests[0].max_context_chars == 17);
+    REQUIRE(model.requests.size() == 4);
+    const auto& first = model.requests[0].messages;
+    REQUIRE(first.size() == 4);
+    CHECK(first[1].content == "<memory>\n[Fact] hi\n\n</memory>");
+    CHECK(first[2].content == "<context>\nabc你好xxxxxxxx\n</context>");
+    const auto& second = model.requests[1].messages;
+    REQUIRE(second.size() == 6);
+    CHECK(second[1].content == first[1].content);
+    // 第一次工具调用及结果占 10 字节，剩余 7 字节只装得下第一个汉字。
+    CHECK(second[2].content == "<context>\nabc你\n</context>");
+    const auto& third = model.requests[2].messages;
+    REQUIRE(third.size() == 7);
+    CHECK(third[1].content == "<memory>\n[Fact] h\n</memory>");
+    CHECK(third[2].content == "hello");
+    const auto& last = model.requests[3].messages;
+    REQUIRE(last.size() == 8);
+    CHECK(last[1].content == "hello");
+    CHECK(last[6].content == tool.content);
+    CHECK(last.back().tool_call_id == "k");
+    CHECK(session.History().messages.size() == 9);
+}
+
 TEST_CASE("tool registry rejects invalid registrations")
 {
     agent::runtime::ToolRegistry registry;

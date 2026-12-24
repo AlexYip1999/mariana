@@ -273,14 +273,41 @@ void RemoveFileBestEffort(const std::filesystem::path& path)
     std::filesystem::remove(path, error);
 }
 
-// 重放一行：按 op 修改内存状态并校验格式；空行已由调用方跳过。
+enum class LogTail
+{
+    Terminated,
+    NeedsNewline,
+    Truncated
+};
+
+// 重放一行。完整 JSON 的字段和操作校验失败必须原样报错，即使尾行没有换行。
 bool ReplayLine(std::vector<core::MemoryRecord>& records, const std::string& line, std::size_t line_number,
-                std::string& error)
+                LogTail& tail, std::string& error)
 {
     const std::string prefix = "failed to parse memory jsonl at line " + std::to_string(line_number) + ": ";
+    // JSON 解析器会把未转义的 NUL 当作输入结束，不能静默忽略其后的内容。
+    if (line.find('\0') != std::string::npos)
+    {
+        error = prefix + "unexpected NUL byte";
+        return false;
+    }
+    // 只有无换行尾行需要跟踪根对象。完整对象后附加的残缺 token 也可能在 EOF 才报错。
+    bool root_object_open = false;
     try
     {
-        const nlohmann::json parsed = nlohmann::json::parse(line);
+        nlohmann::json::parser_callback_t track_root;
+        if (tail == LogTail::NeedsNewline)
+        {
+            track_root = [&root_object_open](int depth, nlohmann::json::parse_event_t event, const nlohmann::json&)
+            {
+                if (depth == 0)
+                {
+                    root_object_open = event == nlohmann::json::parse_event_t::object_start;
+                }
+                return true;
+            };
+        }
+        const nlohmann::json parsed = nlohmann::json::parse(line, std::move(track_root));
         if (!parsed.is_object())
         {
             error = prefix + "line is not a JSON object";
@@ -327,6 +354,17 @@ bool ReplayLine(std::vector<core::MemoryRecord>& records, const std::string& lin
         error = prefix + "unknown op: " + op;
         return false;
     }
+    catch (const nlohmann::json::parse_error& exception)
+    {
+        // nlohmann 的字节位置从 1 开始，size + 1 表示读到 EOF。
+        if (root_object_open && exception.byte == line.size() + 1)
+        {
+            tail = LogTail::Truncated;
+            return true;
+        }
+        error = prefix + exception.what();
+        return false;
+    }
     catch (const std::exception& exception)
     {
         error = prefix + exception.what();
@@ -334,82 +372,39 @@ bool ReplayLine(std::vector<core::MemoryRecord>& records, const std::string& lin
     }
 }
 
-// 读取文件尾是否带换行：不带换行的最后一行可能是崩溃时只写了一半的撕裂行。
-bool FileTailHasNewline(std::ifstream& input)
-{
-    input.seekg(0, std::ios::end);
-    const std::streamoff size = input.tellg();
-    if (size <= 0)
-    {
-        return true;
-    }
-    input.seekg(size - 1, std::ios::beg);
-    char last_character = '\0';
-    if (!input.get(last_character))
-    {
-        return true;
-    }
-    return last_character == '\n';
-}
-
-// 重放结果：尾行缺换行时由 Open 决定是补换行还是用 Compact 重写文件。
-struct ReplayResult
-{
-    bool needs_trailing_newline = false;
-    bool torn_tail = false;
-};
-
-// 重放整个日志：带换行的非法行按行号报错；只有末尾缺换行的最后一行允许容错。
-bool ReplayFile(const std::filesystem::path& path, std::vector<core::MemoryRecord>& records, ReplayResult& result,
+bool ReplayFile(const std::filesystem::path& path, std::vector<core::MemoryRecord>& records, LogTail& tail,
                 std::string& error)
 {
     std::ifstream input(path, std::ios::in | std::ios::binary);
     if (!input.is_open())
     {
-        // 文件不存在或不可读：从空状态开始；追加流打开失败会在 Open 里报错。
-        return true;
+        // 只有首次创建才允许从空状态开始，读不到已有文件时不能继续写入或压缩。
+        std::error_code ec;
+        if (std::filesystem::symlink_status(path, ec).type() == std::filesystem::file_type::not_found)
+        {
+            return true;
+        }
+        error = "failed to read memory jsonl: " + path.string();
+        return false;
     }
-
-    const bool tail_has_newline = FileTailHasNewline(input);
-    input.clear();
-    input.seekg(0, std::ios::beg);
 
     std::string line;
     std::size_t line_number = 0;
     while (std::getline(input, line))
     {
         ++line_number;
-        const bool has_newline = !input.eof() || tail_has_newline;
-        if (IsBlankLine(line))
+        // getline 在尚未读到分隔符便到达文件末尾时置 eofbit。空白尾行也需要补换行。
+        if (input.eof())
         {
-            // 空行不参与重放；尾行缺换行时也要补换行，避免与下一次追加粘成一行。
-            if (!has_newline)
-            {
-                result.needs_trailing_newline = true;
-            }
-            continue;
+            tail = LogTail::NeedsNewline;
         }
-        if (has_newline)
+        if (!IsBlankLine(line) && !ReplayLine(records, line, line_number, tail, error))
         {
-            if (!ReplayLine(records, line, line_number, error))
-            {
-                return false;
-            }
-            continue;
+            return false;
         }
-
-        // 末尾缺换行的最后一行：完整可解析则正常重放并补换行；解析失败视为半写入的撕裂行，
-        // 忽略且不报错（由 Open 用 Compact 重写文件清掉残留）。
-        std::string replay_error;
-        if (ReplayLine(records, line, line_number, replay_error))
-        {
-            result.needs_trailing_newline = true;
-            continue;
-        }
-        result.torn_tail = true;
     }
 
-    if (input.bad())
+    if (input.bad() || !input.eof())
     {
         error = "failed to read memory jsonl: " + path.string();
         return false;
@@ -443,8 +438,8 @@ std::shared_ptr<JsonlMemoryStore> JsonlMemoryStore::Open(const std::filesystem::
 
     // 先重放已有记录；带换行的非法行仍报错，撕裂尾行容错见 ReplayFile。
     std::vector<core::MemoryRecord> records;
-    ReplayResult replay;
-    if (!ReplayFile(path, records, replay, error))
+    LogTail tail = LogTail::Terminated;
+    if (!ReplayFile(path, records, tail, error))
     {
         return nullptr;
     }
@@ -459,7 +454,7 @@ std::shared_ptr<JsonlMemoryStore> JsonlMemoryStore::Open(const std::filesystem::
     }
 
     // 撕裂尾行已忽略但残留在文件里：立即重写，避免后续 append 与半行粘在一起。
-    if (replay.torn_tail)
+    if (tail == LogTail::Truncated)
     {
         std::string compact_error;
         if (!store->Compact(compact_error))
@@ -471,7 +466,7 @@ std::shared_ptr<JsonlMemoryStore> JsonlMemoryStore::Open(const std::filesystem::
     }
 
     // 最后一行完整但缺换行：补一个换行，保证后续 append 从新行开始。
-    if (replay.needs_trailing_newline)
+    if (tail == LogTail::NeedsNewline)
     {
         store->m_file << '\n';
         store->m_file.flush();
@@ -649,13 +644,21 @@ bool JsonlMemoryStore::CompactLocked(std::string& error)
     std::filesystem::path temp_path = m_path;
     temp_path += ".tmp";
 
+    // 旧版本压缩失败可能留下唯一的恢复快照，不能用本次压缩将它覆盖。
+    std::error_code status_error;
+    if (std::filesystem::symlink_status(temp_path, status_error).type() != std::filesystem::file_type::not_found)
+    {
+        error = "memory snapshot path unavailable: " + temp_path.string();
+        return false;
+    }
+
     if (!WriteSnapshot(temp_path, error))
     {
         RemoveFileBestEffort(temp_path);
         return false;
     }
 
-    // Windows 下 rename 不能覆盖已存在的目标文件：先关闭追加流、删除原文件，再改名。
+    // Windows 下替换文件前须关闭本实例的追加流。
     // 追加流可能已在一次失败的压缩恢复中关闭，此时跳过关闭步骤。
     if (m_file.is_open())
     {
@@ -669,23 +672,13 @@ bool JsonlMemoryStore::CompactLocked(std::string& error)
         }
     }
 
-    std::error_code remove_error;
-    std::filesystem::remove(m_path, remove_error);
-    if (remove_error)
-    {
-        error = "failed to replace memory jsonl " + m_path.string() + ": " + remove_error.message();
-        TryReopenAppendFile(error);
-        RemoveFileBestEffort(temp_path);
-        return false;
-    }
-
+    // 同目录直接覆盖。先删除原件会在改名失败或进程退出时丢失整份日志。
     std::error_code rename_error;
     std::filesystem::rename(temp_path, m_path, rename_error);
     if (rename_error)
     {
-        // 原文件已删除：保留临时文件（含完整状态）便于恢复，并重新打开追加流。
-        error = "failed to replace memory jsonl " + m_path.string() + ": " + rename_error.message() +
-                "; snapshot kept at " + temp_path.string();
+        error = "failed to replace memory jsonl " + m_path.string() + ": " + rename_error.message();
+        RemoveFileBestEffort(temp_path);
         TryReopenAppendFile(error);
         return false;
     }

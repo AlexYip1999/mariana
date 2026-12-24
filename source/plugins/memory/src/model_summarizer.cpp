@@ -121,7 +121,16 @@ core::SummaryResult ModelSummarizer::Summarize(const core::SummaryRequest& reque
             response.error.empty() ? "summarizer model failed" : "summarizer model failed: " + response.error;
         return Fallback(request, reason);
     }
-    if (response.content.empty())
+    // 摘要会替换原历史。只接受完整文本，兼容未提供结束原因的 ChatModel。
+    if (!response.finish_reason.empty() && response.finish_reason != "stop")
+    {
+        return Fallback(request, "summarizer model did not finish: " + response.finish_reason);
+    }
+    if (!response.tool_calls.empty())
+    {
+        return Fallback(request, "summarizer model requested tools");
+    }
+    if (response.content.find_first_not_of(" \t\r\n") == std::string::npos)
     {
         return Fallback(request, "summarizer model returned empty content");
     }

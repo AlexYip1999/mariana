@@ -3,15 +3,19 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cwchar>
 #include <exception>
 #include <filesystem>
-#include <fstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
+
+#include "agent/core/utf8.h"
+#include "agent/plugins/tools/read_file_tool.h"
 
 namespace agent::plugins::tools
 {
@@ -66,20 +70,49 @@ bool IsNegativeJsonInteger(const nlohmann::json& value)
     return !value.is_number_unsigned() && value.get<std::int64_t>() < 0;
 }
 
-struct ScanTarget
+// 无效路径、二进制文件和超限文件不消耗正文扫描名额，但遍历与尝试读取也要有界。
+constexpr std::size_t MaxEntries = 16384;
+constexpr std::size_t MaxCandidates = 4096;
+constexpr std::size_t MaxOutputBytes = 256 * 1024;
+
+bool Excluded(const std::filesystem::path& path, const std::vector<std::filesystem::path>& exclusions)
 {
-    std::filesystem::path path;
-    std::string relative;
-};
+    for (const auto& root : exclusions)
+    {
+        const auto& name = path.native();
+        const auto& prefix = root.native();
+        if (name.size() < prefix.size() ||
+            (name.size() > prefix.size() && name[prefix.size()] != std::filesystem::path::preferred_separator))
+        {
+            continue;
+        }
+#if defined(_WIN32)
+        if (_wcsnicmp(name.c_str(), prefix.c_str(), prefix.size()) == 0)
+#else
+        if (name.starts_with(prefix))
+#endif
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+core::ToolResult Interrupted(const core::CallContext& context)
+{
+    auto result = MakeError("search_text interrupted");
+    result.error_code = context.Interruption();
+    return result;
+}
 
 /// 解析并校验 workspace 相对路径；拒绝绝对路径、越界路径与敏感路径。
 bool ResolveWorkspacePath(const WorkspacePathPolicy& policy, const std::string& relative_path,
                           std::filesystem::path& resolved, std::string& error)
 {
     error.clear();
-    if (relative_path.empty())
+    if (relative_path.empty() || relative_path.find('\0') != std::string::npos)
     {
-        error = "path must not be empty";
+        error = "path must not be empty or contain NUL";
         return false;
     }
 
@@ -94,7 +127,7 @@ bool ResolveWorkspacePath(const WorkspacePathPolicy& policy, const std::string& 
         return false;
     }
 
-    if (relative.is_absolute() || relative.has_root_name())
+    if (relative.has_root_path())
     {
         error = "absolute paths are not allowed";
         return false;
@@ -128,7 +161,8 @@ bool ResolveWorkspacePath(const WorkspacePathPolicy& policy, const std::string& 
 }
 
 bool CollectTargets(const std::filesystem::path& start, const WorkspacePathPolicy& policy,
-                    std::vector<ScanTarget>& targets, std::string& error)
+                    const std::vector<std::filesystem::path>& exclusions, const core::CallContext& context,
+                    std::vector<std::string>& targets, bool& truncated, std::string& error)
 {
     targets.clear();
     std::error_code status_error;
@@ -158,7 +192,7 @@ bool CollectTargets(const std::filesystem::path& start, const WorkspacePathPolic
             error = "invalid UTF-8 path";
             return false;
         }
-        targets.push_back({start, std::move(relative)});
+        targets.push_back(std::move(relative));
         return true;
     }
     if (!std::filesystem::is_directory(start_status))
@@ -170,33 +204,46 @@ bool CollectTargets(const std::filesystem::path& start, const WorkspacePathPolic
     try
     {
         const std::filesystem::directory_options options = std::filesystem::directory_options::skip_permission_denied;
-        for (const std::filesystem::directory_entry& entry :
-             std::filesystem::recursive_directory_iterator(start, options))
+        std::size_t visited = 0;
+        for (std::filesystem::recursive_directory_iterator it(start, options), end; it != end; ++it)
         {
+            if (context.Interruption() != core::CallError::None)
+            {
+                return false;
+            }
+            if (++visited > MaxEntries || targets.size() >= MaxCandidates)
+            {
+                truncated = true;
+                break;
+            }
+            const auto& entry = *it;
             std::error_code entry_error;
             const std::filesystem::file_status entry_status = entry.symlink_status(entry_error);
-            if (entry_error || entry_status.type() == std::filesystem::file_type::not_found)
+            const auto relative = entry.path().lexically_relative(policy.Root());
+            if (entry_error || std::filesystem::is_symlink(entry_status) || policy.IsSensitive(relative) ||
+                Excluded(entry.path(), exclusions))
             {
+                it.disable_recursion_pending();
                 continue;
             }
-            if (std::filesystem::is_symlink(entry_status) || std::filesystem::is_directory(entry_status))
+            if (std::filesystem::is_directory(entry_status))
             {
+                // 只剪枝自动遍历遇到的目录。用户仍能指定 build 或 node_modules 作为搜索起点。
+                const auto name = entry.path().filename();
+                if (relative == "build" || name == "node_modules" || name == "CMakeFiles")
+                {
+                    it.disable_recursion_pending();
+                    continue;
+                }
+                const auto canonical = std::filesystem::weakly_canonical(entry.path(), entry_error);
+                if (entry_error || !policy.IsWithinWorkspace(canonical) || Excluded(canonical, exclusions) ||
+                    policy.IsSensitive(canonical.lexically_relative(policy.Root())) || canonical != entry.path())
+                {
+                    it.disable_recursion_pending();
+                }
                 continue;
             }
             if (!std::filesystem::is_regular_file(entry_status))
-            {
-                continue;
-            }
-
-            const std::filesystem::path relative = entry.path().lexically_relative(policy.Root());
-            if (policy.IsSensitive(relative))
-            {
-                continue;
-            }
-
-            // 复核 canonical 路径，避免经 junction 等重解析点读到 workspace 之外。
-            const std::filesystem::path canonical = std::filesystem::weakly_canonical(entry.path(), entry_error);
-            if (entry_error || !policy.IsWithinWorkspace(canonical))
             {
                 continue;
             }
@@ -206,7 +253,7 @@ bool CollectTargets(const std::filesystem::path& start, const WorkspacePathPolic
             {
                 continue;
             }
-            targets.push_back({entry.path(), std::move(relative_text)});
+            targets.push_back(std::move(relative_text));
         }
     }
     catch (const std::exception&)
@@ -215,110 +262,72 @@ bool CollectTargets(const std::filesystem::path& start, const WorkspacePathPolic
         return false;
     }
 
-    std::sort(targets.begin(), targets.end(),
-              [](const ScanTarget& left, const ScanTarget& right)
-              {
-                  return left.relative < right.relative;
-              });
+    std::sort(targets.begin(), targets.end());
     return true;
 }
 
-/// 扫描单个文件；返回 false 表示命中数已达 max_results，应停止后续扫描。
-bool ScanFile(const ScanTarget& target, const std::string& query, std::size_t max_file_bytes, std::size_t max_results,
-              std::vector<std::string>& matches)
+struct Matches
 {
-    std::error_code size_error;
-    const std::uintmax_t file_size = std::filesystem::file_size(target.path, size_error);
-    if (size_error || file_size > max_file_bytes)
-    {
-        return true;
-    }
+    std::string output;
+    std::size_t count = 0;
 
-    std::ifstream file(target.path, std::ios::binary);
-    if (!file)
+    bool Scan(const std::string& path, std::string_view content, const std::string& query, std::size_t max_results,
+              const core::CallContext& context)
     {
-        return true;
-    }
-
-    std::string content(static_cast<std::size_t>(max_file_bytes) + 1, '\0');
-    file.read(content.data(), static_cast<std::streamsize>(content.size()));
-    const std::streamsize read_count = file.gcount();
-    if (read_count < 0 || static_cast<std::uintmax_t>(read_count) > max_file_bytes)
-    {
-        return true;
-    }
-    content.resize(static_cast<std::size_t>(read_count));
-    if (content.find('\0') != std::string::npos)
-    {
-        // 含 NUL 视为二进制文件，跳过。
-        return true;
-    }
-
-    const std::string prefix = target.relative + ":";
-    std::size_t line_start = 0;
-    std::size_t line_number = 0;
-    while (line_start <= content.size())
-    {
-        const std::size_t newline = content.find('\n', line_start);
-        const std::size_t line_end = newline == std::string::npos ? content.size() : newline;
-        std::string line = content.substr(line_start, line_end - line_start);
-        if (!line.empty() && line.back() == '\r')
+        std::size_t line_number = 0;
+        while (!content.empty())
         {
-            line.pop_back();
-        }
-        ++line_number;
-        if (line.find(query) != std::string::npos)
-        {
-            if (matches.size() >= max_results)
+            if ((line_number++ % 128) == 0 && context.Interruption() != core::CallError::None)
             {
                 return false;
             }
-            matches.push_back(prefix + std::to_string(line_number) + ": " + line);
-        }
-        if (newline == std::string::npos)
-        {
-            break;
-        }
-        line_start = newline + 1;
-        if (line_start == content.size())
-        {
-            break;
-        }
-    }
-    return true;
-}
+            const auto end = content.find('\n');
+            auto line = content.substr(0, end);
+            content.remove_prefix(end == std::string_view::npos ? content.size() : end + 1);
+            if (line.ends_with('\r'))
+            {
+                line.remove_suffix(1);
+            }
+            if (line.find(query) == std::string_view::npos)
+            {
+                continue;
+            }
+            if (count == max_results)
+            {
+                return false;
+            }
 
-std::string BuildContent(const std::vector<std::string>& matches, bool results_truncated, bool scan_truncated)
-{
-    std::string content;
-    for (std::size_t index = 0; index < matches.size(); ++index)
-    {
-        if (index != 0)
-        {
-            content.push_back('\n');
+            const auto prefix = path + ":" + std::to_string(line_number) + ": ";
+            // 保留截断提示及分隔符的空间，长行只在 UTF-8 字符边界截断。
+            constexpr std::size_t reserve = 32;
+            if (output.size() + prefix.size() + reserve >= MaxOutputBytes)
+            {
+                return false;
+            }
+            if (count++)
+            {
+                output.push_back('\n');
+            }
+            output += prefix;
+            const auto bytes = core::Utf8PrefixSize(line, MaxOutputBytes - output.size() - reserve);
+            output.append(line.substr(0, bytes));
+            if (bytes < line.size())
+            {
+                return false;
+            }
         }
-        content += matches[index];
+        return true;
     }
 
-    const char* note = nullptr;
-    if (results_truncated)
+    void Truncate(const char* note)
     {
-        note = "... (results truncated)";
-    }
-    else if (scan_truncated)
-    {
-        note = "... (scan truncated)";
-    }
-    if (note != nullptr)
-    {
-        if (!content.empty())
+        if (!output.empty())
         {
-            content.push_back('\n');
+            output.push_back('\n');
         }
-        content += note;
+        output += note;
     }
-    return content;
-}
+};
 
 } // namespace
 
@@ -329,6 +338,19 @@ SearchTextTool::SearchTextTool(std::filesystem::path workspace_root, std::size_t
     , m_max_results(max_results)
     , m_max_files(max_files)
 {}
+
+SearchTextTool::SearchTextTool(std::filesystem::path workspace_root,
+                               const std::vector<std::filesystem::path>& exclusions)
+    : SearchTextTool(std::move(workspace_root))
+{
+    for (const auto& path : exclusions)
+    {
+        if (!path.empty())
+        {
+            m_exclusions.push_back(std::filesystem::weakly_canonical(std::filesystem::absolute(path)));
+        }
+    }
+}
 
 std::string SearchTextTool::Name() const
 {
@@ -349,9 +371,7 @@ core::ToolResult SearchTextTool::Execute(const std::string& arguments_json, cons
 {
     if (context.Interruption() != core::CallError::None)
     {
-        auto result = MakeError("search_text interrupted");
-        result.error_code = context.Interruption();
-        return result;
+        return Interrupted(context);
     }
 
     nlohmann::json arguments;
@@ -408,7 +428,7 @@ core::ToolResult SearchTextTool::Execute(const std::string& arguments_json, cons
         {
             return MakeError("max_results must be a positive integer");
         }
-        max_results = static_cast<std::size_t>(value.get<std::uint64_t>());
+        max_results = static_cast<std::size_t>(std::min<std::uint64_t>(max_results, value.get<std::uint64_t>()));
     }
 
     std::filesystem::path start;
@@ -418,34 +438,56 @@ core::ToolResult SearchTextTool::Execute(const std::string& arguments_json, cons
         return MakeError(std::move(path_error));
     }
 
-    std::vector<ScanTarget> targets;
-    std::string collect_error;
-    if (!CollectTargets(start, m_policy, targets, collect_error))
+    if (Excluded(start, m_exclusions))
     {
-        return MakeError(collect_error + ": " + relative_path);
+        return MakeError("path excluded from search");
+    }
+    std::vector<std::string> targets;
+    std::string collect_error;
+    bool scan_truncated = false;
+    if (!CollectTargets(start, m_policy, m_exclusions, context, targets, scan_truncated, collect_error))
+    {
+        return context.Interruption() == core::CallError::None ? MakeError(collect_error + ": " + relative_path)
+                                                               : Interrupted(context);
     }
 
-    std::vector<std::string> matches;
-    bool results_truncated = false;
-    bool scan_truncated = false;
+    ReadFileTool reader(m_policy.Root(), m_max_file_bytes);
+    Matches matches;
     std::size_t scanned_files = 0;
-    for (const ScanTarget& target : targets)
+    for (const auto& target : targets)
     {
+        if (context.Interruption() != core::CallError::None)
+        {
+            return Interrupted(context);
+        }
         if (scanned_files >= m_max_files)
         {
             scan_truncated = true;
             break;
         }
-        ++scanned_files;
-        if (!ScanFile(target, query, m_max_file_bytes, max_results, matches))
+        const auto file = reader.ExecuteRead(target);
+        if (!file.ok)
         {
-            results_truncated = true;
+            continue;
+        }
+        ++scanned_files;
+        if (!matches.Scan(target, file.content, query, max_results, context))
+        {
+            matches.Truncate("... (results truncated)");
+            scan_truncated = false;
             break;
         }
     }
-
+    if (context.Interruption() != core::CallError::None)
+    {
+        return Interrupted(context);
+    }
+    if (scan_truncated)
+    {
+        matches.Truncate("... (scan truncated)");
+    }
     core::ToolResult result;
-    result.content = BuildContent(matches, results_truncated, scan_truncated);
+    result.content = std::move(matches.output);
     return result;
 }
 

@@ -430,6 +430,58 @@ TEST_CASE("search_text skips sensitive binary and oversized files")
     CHECK(result.content == "small.txt:1: needle here");
 }
 
+TEST_CASE("search_text prunes generated trees before the workspace file budget")
+{
+    TempWorkspace workspace;
+    const auto root = workspace.Path();
+    std::filesystem::create_directories(root / "build");
+    std::filesystem::create_directories(root / "app" / "node_modules");
+    std::filesystem::create_directories(root / "source" / "build");
+    for (int i = 0; i < 500; ++i)
+    {
+        WriteFile(root / "build" / (std::to_string(i) + ".obj"), "needle generated");
+    }
+    WriteFile(root / "app" / "node_modules" / "dep.js", "needle dependency");
+    WriteFile(root / "source" / "build" / "script.cpp", "needle source");
+    WriteFile(root / "source" / "main.cpp", "needle main");
+
+    agent::plugins::tools::SearchTextTool tool(root);
+    const auto result = tool.Execute(R"({"query":"needle"})");
+    REQUIRE(result.ok);
+    CHECK(result.content == "source/build/script.cpp:1: needle source\nsource/main.cpp:1: needle main");
+    CHECK(tool.Execute(R"({"query":"needle","path":"build/0.obj"})").content == "build/0.obj:1: needle generated");
+    CHECK(tool.Execute(R"({"query":"needle","path":"app/node_modules"})").content ==
+          "app/node_modules/dep.js:1: needle dependency");
+}
+
+TEST_CASE("search_text charges only bounded UTF-8 text against its scanned file budget")
+{
+    TempWorkspace workspace;
+    WriteFile(workspace.Path() / "a.txt", "hit\xff");
+    WriteFile(workspace.Path() / "b.txt", std::string("hit\0", 4));
+    WriteFile(workspace.Path() / "c.txt", "hit oversized");
+    WriteFile(workspace.Path() / "d.txt", "hit valid");
+    agent::plugins::tools::SearchTextTool tool(workspace.Path(), 10, 1, 1);
+    const auto result = tool.Execute(R"({"query":"hit"})");
+    REQUIRE(result.ok);
+    CHECK(result.content == "d.txt:1: hit valid");
+    CHECK_FALSE(tool.Execute(R"({"query":"hit","path":"d.txt\u0000more"})").ok);
+}
+
+TEST_CASE("search_text bounds model-supplied result counts and large lines")
+{
+    TempWorkspace workspace;
+    WriteFile(workspace.Path() / "a.txt", "hit first\nhit second");
+    agent::plugins::tools::SearchTextTool tool(workspace.Path(), 256 * 1024, 1);
+    const auto limited = tool.Execute(R"({"query":"hit","max_results":1000000})");
+    CHECK(limited.content == "a.txt:1: hit first\n... (results truncated)");
+    WriteFile(workspace.Path() / "a.txt", "hit " + std::string(256 * 1024 - 4, 'a'));
+    const auto large = tool.Execute(R"({"query":"hit"})");
+    REQUIRE(large.ok);
+    CHECK(large.content.size() <= 256 * 1024);
+    CHECK(large.content.ends_with("... (results truncated)"));
+}
+
 TEST_CASE("search_text skips symlinks")
 {
     TempWorkspace workspace;

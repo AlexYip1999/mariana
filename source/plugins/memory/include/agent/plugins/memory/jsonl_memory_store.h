@@ -20,7 +20,7 @@ class JsonlMemoryStore final : public core::MemoryStore
 {
   public:
     /// 打开（或创建）JSONL 记忆文件并重放已有记录；失败返回 nullptr 并写 error。
-    /// 最后一行缺换行时：完整 JSON 正常重放并补换行；解析失败视为撕裂行忽略，随后用 Compact 重写文件。
+    /// 合法操作缺换行时补换行。仅修复未换行且在对象解析中遇到 EOF 的尾行，其他错误保留原件并报告行号。
     static std::shared_ptr<JsonlMemoryStore> Open(const std::filesystem::path& path, std::string& error);
 
     bool Remember(const core::MemoryRecord& record, std::string& error) override;
@@ -29,7 +29,7 @@ class JsonlMemoryStore final : public core::MemoryStore
     bool ClearScope(const core::MemoryScope& scope, std::string& error) override;
 
     /// 手动压缩：把当前记录重写为 remember 行（临时文件 + 替换原文件），锁内执行。
-    /// 失败返回 false 并写 error，内存状态不变。
+    /// 已存在的临时快照不会被覆盖。失败返回 false 并写 error，内存状态不变。
     bool Compact(std::string& error);
 
     // 查询（线程安全；路径在构造后不再变化）

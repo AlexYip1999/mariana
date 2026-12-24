@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -59,7 +60,36 @@ inline bool MatchesScope(const std::vector<core::MemoryScope>& scopes, const cor
     return std::find(scopes.begin(), scopes.end(), scope) != scopes.end();
 }
 
-inline bool MatchesText(const std::string& query_text, const core::MemoryRecord& record)
+// “请问张三的电话是多少？”匹配“张三的电话是…”整段前缀，避免只凭姓名或字段召回其他事实。
+inline std::string_view FactPrefix(std::string_view question)
+{
+    if (question.starts_with("请问"))
+    {
+        question.remove_prefix(std::string_view("请问").size());
+    }
+    if (question.ends_with("？"))
+    {
+        question.remove_suffix(std::string_view("？").size());
+    }
+    else if (question.ends_with('?'))
+    {
+        question.remove_suffix(1);
+    }
+    constexpr std::string_view verb = "是";
+    const auto split = question.rfind(verb);
+    if (split == std::string_view::npos || split == 0)
+    {
+        return {};
+    }
+    const auto ending = question.substr(split + verb.size());
+    if (ending == "多少" || ending == "什么" || ending == "谁" || ending == "哪里" || ending == "什么时候")
+    {
+        return question.substr(0, split + verb.size());
+    }
+    return {};
+}
+
+inline bool MatchesText(const std::string& query_text, std::string_view fact_prefix, const core::MemoryRecord& record)
 {
     if (query_text.empty())
     {
@@ -68,6 +98,18 @@ inline bool MatchesText(const std::string& query_text, const core::MemoryRecord&
     if (ContainsIgnoreCase(record.text, query_text) || ContainsIgnoreCase(record.payload_json, query_text))
     {
         return true;
+    }
+    if (record.kind == core::MemoryKind::Fact && record.scope.kind == "cli" && record.scope.id == "default")
+    {
+        if (!fact_prefix.empty() && record.text.starts_with(fact_prefix))
+        {
+            return true;
+        }
+        // 旧版 /memory add 将来源写作唯一标签。保留显式标签过滤，但不以该来源匹配用户问题。
+        if (record.tags.size() == 1 && record.tags.front() == "cli")
+        {
+            return false;
+        }
     }
     // 中文没有空格分词：query 里包含某个 tag 也算命中（Host 应写入有意义的 tags）。
     for (const std::string& tag : record.tags)
@@ -141,13 +183,14 @@ inline std::vector<core::MemoryHit> RecallRecords(const std::vector<core::Memory
 {
     // 过滤与打分：text 为空时只按 kinds/tags/scopes 过滤，命中项统一得 importance + 1.0。
     std::vector<core::MemoryHit> hits;
+    const auto fact_prefix = FactPrefix(query.text);
     for (const core::MemoryRecord& record : records)
     {
         if (!MatchesFilters(query, record))
         {
             continue;
         }
-        const bool text_match = MatchesText(query.text, record);
+        const bool text_match = MatchesText(query.text, fact_prefix, record);
         if (!query.text.empty() && !text_match)
         {
             continue;
