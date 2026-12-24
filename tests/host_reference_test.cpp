@@ -212,6 +212,76 @@ TEST_CASE("reference host delivers async result on the main thread queue")
     CHECK(callback_content == "hello");
 }
 
+TEST_CASE("reference host suppresses a queued result superseded before the main thread drains")
+{
+    auto transport = std::make_shared<ScriptedTransport>();
+    transport->Push(TextResponse("old"));
+    transport->Push(TextResponse("new"));
+    agent::hosts::reference::ReferenceHost host(transport, MakeModelConfig());
+    std::string error;
+    REQUIRE(host.AddAgent("npc-1", MakeProfile(), nullptr, nullptr, error));
+
+    std::vector<std::string> delivered;
+    std::size_t busy = 0;
+    std::atomic<bool> done{false};
+    const auto receive = [&](agent::runtime::AgentRunResult result)
+    {
+        if (result.status == agent::runtime::RunStatus::Busy)
+        {
+            ++busy;
+            return;
+        }
+        delivered.push_back(result.content);
+        if (result.content == "new")
+        {
+            done.store(true);
+        }
+    };
+    const auto first = host.SendAsync("npc-1", "first", receive);
+    REQUIRE_FALSE(first.Empty());
+
+    // 让首轮完成，第二轮成功受理后才首次处理主线程队列。Busy 拒绝应照常交付。
+    agent::hosts::reference::RunHandle next;
+    std::size_t rejected = 0;
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        next = host.SendAsync("npc-1", "second", receive);
+        if (!next.Empty())
+        {
+            break;
+        }
+        ++rejected;
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE_FALSE(next.Empty());
+    CHECK(next.generation == first.generation + 1);
+    CHECK(delivered.empty());
+    PumpMainThread(host, done);
+    REQUIRE(done.load());
+    CHECK(busy == rejected);
+    REQUIRE(delivered.size() == 1);
+    CHECK(delivered.front() == "new");
+}
+
+TEST_CASE("reference host still delivers a missing agent rejection after the agent is added")
+{
+    auto transport = std::make_shared<ScriptedTransport>();
+    agent::hosts::reference::ReferenceHost host(transport, MakeModelConfig());
+    agent::runtime::AgentRunResult rejection;
+    const auto missing = host.SendAsync("npc-1", "hi",
+                                        [&](agent::runtime::AgentRunResult result)
+                                        {
+                                            rejection = std::move(result);
+                                        });
+    REQUIRE(missing.Empty());
+    std::string error;
+    REQUIRE(host.AddAgent("npc-1", MakeProfile(), nullptr, nullptr, error));
+    CHECK(host.DrainMainThreadTasks() == 1);
+    CHECK(rejection.status == agent::runtime::RunStatus::Failed);
+    CHECK(rejection.error_code == agent::runtime::RunErrorCode::InvalidConfiguration);
+}
+
 TEST_CASE("reference host executes tools on the main thread")
 {
     auto transport = std::make_shared<ScriptedTransport>();

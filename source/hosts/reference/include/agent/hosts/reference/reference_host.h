@@ -31,7 +31,7 @@ namespace agent::hosts::reference
 using TurnCallback = std::function<void(runtime::AgentRunResult)>;
 
 /// Host 侧 run 句柄：session_id / run_id / generation。
-/// generation 每次 SendAsync +1；迟到回调按 generation 丢弃。
+/// generation 在 SendAsync 成功受理后递增，主线程实际交付前按代次丢弃过期结果。
 struct RunHandle
 {
     std::string session_id;
@@ -110,7 +110,8 @@ class ReferenceHost
     struct AgentState;
     struct Worker;
 
-    void Deliver(TurnCallback on_done, runtime::AgentRunResult result);
+    void Deliver(TurnCallback on_done, runtime::AgentRunResult result,
+                 std::weak_ptr<AgentState> source = std::weak_ptr<AgentState>(), std::uint64_t generation = 0);
     void ReapWorkers();
     void RequestStopAll();
     void JoinWorkers();

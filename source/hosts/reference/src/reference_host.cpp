@@ -311,18 +311,14 @@ RunHandle ReferenceHost::SendAsync(const std::string& agent_id, std::string inpu
          on_done = std::move(on_done), finished = worker->finished]() mutable
         {
             runtime::AgentRunResult result = state->agent->Send(input, options);
-            bool current = false;
             {
                 std::lock_guard lock(state->mutex);
                 if (state->generation == generation)
                 {
+                    // 回调入队后再允许下一轮开始。Deliver 仅排队，用户代码在主线程锁外调用。
+                    Deliver(std::move(on_done), std::move(result), state, generation);
                     state->busy = false;
-                    current = true;
                 }
-            }
-            if (current)
-            {
-                Deliver(std::move(on_done), std::move(result));
             }
             finished->store(true);
         });
@@ -381,15 +377,30 @@ std::size_t ReferenceHost::AgentCount() const
     return m_agents.size();
 }
 
-void ReferenceHost::Deliver(TurnCallback on_done, runtime::AgentRunResult result)
+void ReferenceHost::Deliver(TurnCallback on_done, runtime::AgentRunResult result, std::weak_ptr<AgentState> source,
+                            std::uint64_t generation)
 {
     if (!on_done)
     {
         return;
     }
     m_main_queue->Post(
-        [callback = std::move(on_done), result = std::move(result)]() mutable
+        [callback = std::move(on_done), result = std::move(result), source = std::move(source), generation]() mutable
         {
+            // 即时拒绝（Busy、未知 Agent）没有占用执行代次，始终交付。
+            if (generation != 0)
+            {
+                const auto state = source.lock();
+                if (!state)
+                {
+                    return;
+                }
+                std::lock_guard lock(state->mutex);
+                if (state->generation != generation)
+                {
+                    return;
+                }
+            }
             callback(std::move(result));
         });
 }
