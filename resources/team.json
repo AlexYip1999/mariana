@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "verifiers": ["qa-west", "qa-east"],
+  "reviewer": "release-lead",
+  "builder": "docs-builder"
+}

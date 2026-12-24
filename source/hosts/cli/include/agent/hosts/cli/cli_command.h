@@ -11,13 +11,12 @@
 #include "agent/core/stats_view.h"
 #include "agent/core/system_registry.h"
 #include "agent/hosts/cli/cli_config.h"
+#include "agent/hosts/cli/tool_catalog.h"
 #include "agent/runtime/agent.h"
 #include "agent/runtime/tool_registry.h"
 
 namespace agent::hosts::cli
 {
-
-class ToolCatalog;
 
 /// 根据 workspace 构造一个 AgentExecutor（/workspace 命令会重新创建）。
 using ExecutorFactory = std::function<std::shared_ptr<runtime::AgentExecutor>(const std::filesystem::path&)>;

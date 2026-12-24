@@ -65,8 +65,7 @@ CliParseResult ParseCliOptions(const std::vector<std::string>& args)
         }
 
         result.ok = false;
-        result.error = "unknown argument: " + arg +
-                       "\n启动只接受 --help/--version/--config/--memory；其他选项在交互模式用命令设置";
+        result.error = "unknown argument: " + arg + "\n使用 --help 查看启动参数，其他选项在交互模式用命令设置";
         return result;
     }
 

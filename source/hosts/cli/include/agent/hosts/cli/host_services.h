@@ -10,6 +10,7 @@
 #include "agent/core/system_registry.h"
 #include "agent/hosts/cli/cli_command.h"
 #include "agent/hosts/cli/cli_config.h"
+#include "agent/hosts/cli/tool_catalog.h"
 #include "agent/runtime/service_registry.h"
 
 namespace agent::plugins::metrics
@@ -29,8 +30,6 @@ class HttpTransport;
 
 namespace agent::hosts::cli
 {
-
-class ToolCatalog;
 
 /// Host 组合阶段需要的平台/配置输入。
 struct HostServicesConfig

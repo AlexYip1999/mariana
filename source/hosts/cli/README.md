@@ -20,7 +20,7 @@ $env:DEEPSEEK_API_KEY = "..."
 .\build\vs2022\bin\Debug\agent-cli.exe --memory .\memory.jsonl
 ```
 
-启动只接受：
+开启装配库时，可独立运行 `agent-cli.exe --plan workspace` 查看[内置工作区计划](../../../docs/agent-assembly.md)，随后程序退出。常规启动参数如下。
 
 ```text
 --help
@@ -28,6 +28,22 @@ $env:DEEPSEEK_API_KEY = "..."
 --config <path>
 --memory <path>
 ```
+
+## 团队模式
+
+启用编排库后，`agent-cli.exe --team` 独立启动团队终端，`agent-cli.exe --team --script .\resources\team-demo.txt` 用 UTF-8 脚本批量执行。普通交互模式也会注册这些命令。团队独立入口不会加载普通聊天模型和 API Key。
+
+```text
+/team create demo
+/dispatch doc-1 review 检查文档
+/status doc-1
+/event available qa review
+/wait
+/status doc-1
+/exit
+```
+
+默认使用离线模拟模型。参阅[完整团队命令、部署选项与退出码](../../../docs/agent-world.md)。
 
 ## 交互命令
 
@@ -78,8 +94,12 @@ $env:DEEPSEEK_API_KEY = "..."
 > /memory add 张三的电话是 13800001111
 > /exit
 # 重新启动同一 --memory 文件
+> 能帮我检查 CLI 版本吗     # 不会因 CLI 字样带出之前保存的电话
 > 张三的电话是多少          # 召回 <memory> 后由模型回答
 ```
+
+也可以输入原文片段（如“张三的电话”）。完整问句按[事实前缀规则](../../../docs/memory.md#5-cli-持久化jsonl)匹配。
+旧版写入的 `cli` 来源标签无需手动清理。
 
 ## Trace
 
@@ -119,7 +139,7 @@ search_text({"query":"substring","path":"relative/file-or-dir","max_results":50}
 - 拒绝敏感文件：`.env*`、`config.local.json`、`.git`、`.docker`、`.kube`、私钥/证书文件等；
 - `read_file` 只接受 UTF-8 文本，二进制/GBK/UTF-16 返回错误；
 - `list_dir` 按文件名排序，跳过 symlink 与敏感项，默认最多 200 条，超出追加 `... (<N> more entries)`；
-- `search_text` 大小写敏感，跳过二进制（含 NUL）与超过 256 KiB 的文件，默认最多 50 条命中、500 个文件；
+- `search_text` 大小写敏感，默认最多扫描 500 个有效 UTF-8 文本文件，返回最多 50 条命中。搜索排除 CLI 启动目录的 `traces/` 和本次配置的记忆文件，切换工作区后仍然生效。构建目录的跳过规则和输出限制见[工具说明](../../plugins/tools/README.md#search_text)。
 - 模型通过 `tool_calls` 调用，结果以 `role=tool` 回填后继续推理；
 - `max_steps` 默认 8，只计模型 Step；
 - 单轮工具最多尝试 64 次、正文输出默认 32 KiB，可用 `max_tool_calls` / `max_tool_output_bytes` 配置；
@@ -158,6 +178,6 @@ API key 只从环境变量读，默认 `DEEPSEEK_API_KEY`。
   - `HostServices`：model/metrics/tracer/systems/scope/CliContext；
   - `AgentFactory`：CreateExecutor + CreateAgent；
   - `RunCliLoop`：交互循环；
-  - `ToolCatalog`：唯一工具注册源；
+  - `ToolCatalog` 与 Eval 共用 [工作区工具工厂](../common/src/tool_catalog.cpp)，每个工作区独立创建工具实例。
 - trace 默认开启，`/trace` 查看当前 trace；
 - `--stats` / `--session` 等旧参数已移除。

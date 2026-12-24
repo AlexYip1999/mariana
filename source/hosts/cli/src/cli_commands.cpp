@@ -13,7 +13,6 @@
 #include "agent/core/utf8.h"
 #include "agent/core/version.h"
 #include "agent/hosts/cli/cli_command.h"
-#include "agent/plugins/tools/read_file_tool.h"
 #include "agent/plugins/traces/trace_usage.h"
 #include "agent/plugins/traces/trace_viewer.h"
 
@@ -286,7 +285,7 @@ class MemoryCommand final : public CliCommand
         return "/memory [list | add <text> | clear]";
     }
 
-    CommandResult Execute(CliContext& context, runtime::Agent&, const std::string& args, std::ostream& out,
+    CommandResult Execute(CliContext& context, runtime::Agent& agent, const std::string& args, std::ostream& out,
                           std::ostream& err) override
     {
         if (!context.memory)
@@ -335,7 +334,7 @@ class MemoryCommand final : public CliCommand
             record.id = NextMemoryId();
             record.kind = core::MemoryKind::Fact;
             record.text = sub.second;
-            record.tags = {"cli"};
+            record.source_session = agent.SessionId();
             record.importance = 0.5;
             record.confidence = 1.0;
             record.scope = CliMemoryScope();

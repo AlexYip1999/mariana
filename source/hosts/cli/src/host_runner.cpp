@@ -18,6 +18,9 @@
 #include "agent/hosts/cli/run_loop.h"
 #include "agent/hosts/cli/tool_catalog.h"
 #include "agent/runtime/execution_id.h"
+#ifdef AGENT_CLI_HAS_TEAMS
+#include "team_console.h"
+#endif
 
 namespace agent::hosts::cli
 {
@@ -32,6 +35,12 @@ void PrintUsage(std::ostream& out, const CommandRegistry& registry)
         << "启动参数：\n"
         << "  agent-cli --help\n"
         << "  agent-cli --version\n"
+#ifdef AGENT_CLI_HAS_TEAMS
+        << "  agent-cli --team [--script <file>]\n"
+#endif
+#if defined(AGENT_HAS_ASSEMBLY)
+        << "  agent-cli --plan workspace\n"
+#endif
         << "  agent-cli [--config <path>] [--memory <path>]\n"
         << "\n"
         << "其他选项在交互模式用命令设置。trace 插件默认开启。\n"
@@ -119,6 +128,12 @@ bool ValidateConfiguredTools(const CliConfig& config, const ToolCatalog& catalog
 int RunHost(const std::vector<std::string>& args, const HostEnvironment& environment, std::istream& in,
             std::ostream& out, std::ostream& err)
 {
+#ifdef AGENT_CLI_HAS_TEAMS
+    if (!args.empty() && args.front() == "--team")
+    {
+        return RunTeamConsole(args, in, out, err);
+    }
+#endif
     const CliParseResult parsed = ParseCliOptions(args);
     if (!parsed.ok)
     {
@@ -128,6 +143,9 @@ int RunHost(const std::vector<std::string>& args, const HostEnvironment& environ
 
     auto command_registry = std::make_shared<CommandRegistry>();
     RegisterDefaultCommands(*command_registry);
+#ifdef AGENT_CLI_HAS_TEAMS
+    RegisterTeamCommands(*command_registry);
+#endif
 
     const CliOptions& options = parsed.options;
     if (options.help)
@@ -174,7 +192,7 @@ int RunHost(const std::vector<std::string>& args, const HostEnvironment& environ
         return 2;
     }
 
-    auto tool_catalog = std::make_shared<ToolCatalog>(DefaultToolCatalog());
+    auto tool_catalog = std::make_shared<ToolCatalog>(DefaultToolCatalog(config.memory_path));
     if (!ValidateConfiguredTools(config, *tool_catalog, err))
     {
         return 2;

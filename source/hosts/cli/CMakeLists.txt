@@ -7,7 +7,6 @@ add_library(agent_cli_lib
     src/host_services.cpp
     src/platform_transport.cpp
     src/run_loop.cpp
-    src/tool_catalog.cpp
 )
 
 target_include_directories(agent_cli_lib
@@ -21,19 +20,29 @@ target_link_libraries(agent_cli_lib
         agent_model
         agent_transport
         agent_runtime
+        agent_host_common
     PRIVATE
         agent_memory
         agent_metrics
-        agent_tools
         agent_traces
         agent_third_party
 )
+
+if(AGENT_CORE_BUILD_ORCHESTRATION)
+    target_sources(agent_cli_lib PRIVATE src/team_console.cpp src/team_session.cpp src/team_setup.cpp)
+    target_link_libraries(agent_cli_lib PRIVATE agent_review_team agent_world_host agent_organization_host)
+    target_compile_definitions(agent_cli_lib PRIVATE AGENT_CLI_HAS_TEAMS=1)
+    if(TARGET agent_acp_host)
+        target_link_libraries(agent_cli_lib PRIVATE agent_acp_host)
+        target_compile_definitions(agent_cli_lib PRIVATE AGENT_CLI_HAS_ACP=1)
+    endif()
+endif()
 
 add_executable(agent-cli
     src/main.cpp
 )
 
-target_link_libraries(agent-cli PRIVATE agent_cli_lib agent_metrics agent_tools)
+target_link_libraries(agent-cli PRIVATE agent_cli_lib agent_metrics)
 
 if(WIN32)
     target_link_libraries(agent-cli PRIVATE shell32)

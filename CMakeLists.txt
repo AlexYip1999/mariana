@@ -35,8 +35,28 @@ add_subdirectory(source/plugins/tools)
 add_subdirectory(source/plugins/traces)
 add_subdirectory(source/plugins/memory)
 add_subdirectory(source/runtime)
-add_subdirectory(source/hosts/cli)
+option(AGENT_CORE_BUILD_ASSEMBLY "Build capability planning and static agent factories" ON)
+if(AGENT_CORE_BUILD_ASSEMBLY)
+    add_subdirectory(source/assembly)
+endif()
+option(AGENT_CORE_BUILD_ORCHESTRATION "Build the optional multi-agent library and offline example" ON)
+option(AGENT_CORE_BUILD_CONNECTORS "Build Windows ACP endpoints and host when orchestration is enabled" ON)
+if(AGENT_CORE_BUILD_ORCHESTRATION)
+    add_subdirectory(source/orchestration)
+    add_subdirectory(source/organization)
+    add_subdirectory(source/hosts/team)
+    add_subdirectory(source/hosts/market)
+    if(WIN32 AND AGENT_CORE_BUILD_CONNECTORS)
+        add_subdirectory(source/integrations/connectors)
+        add_subdirectory(source/hosts/acp)
+    endif()
+endif()
+add_subdirectory(source/hosts/common)
 add_subdirectory(source/hosts/reference)
+if(AGENT_CORE_BUILD_ORCHESTRATION)
+    add_subdirectory(source/hosts/organization)
+endif()
+add_subdirectory(source/hosts/cli)
 
 option(AGENT_CORE_BUILD_TESTS "Build agent-core tests" ON)
 if(AGENT_CORE_BUILD_TESTS)
@@ -79,6 +99,29 @@ install(DIRECTORY
     source/runtime/include/
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
+
+if(AGENT_CORE_BUILD_ASSEMBLY)
+    install(TARGETS agent_assembly ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(DIRECTORY source/assembly/include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(FILES docs/agent-assembly.md DESTINATION ${CMAKE_INSTALL_DATADIR}/agent-core/docs)
+endif()
+
+if(AGENT_CORE_BUILD_ORCHESTRATION)
+    install(TARGETS agent_orchestration agent_organization ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(DIRECTORY source/orchestration/include/ source/organization/include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(FILES docs/agent-world.md docs/agent-endpoints.md docs/hub.md DESTINATION ${CMAKE_INSTALL_DATADIR}/agent-core/docs)
+endif()
+
+if(TARGET agent_connectors)
+    install(TARGETS agent_connectors ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(DIRECTORY source/integrations/connectors/include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(FILES source/integrations/connectors/bridge/bridge.mjs
+                  source/integrations/connectors/bridge/engines.mjs
+                  source/integrations/connectors/bridge/native-codex.mjs
+                  source/integrations/connectors/bridge/native-claude.mjs
+                  source/integrations/connectors/bridge/native-dsh.mjs
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/agent-core/acp)
+endif()
 
 install(FILES README.md LICENSE NOTICE
     DESTINATION ${CMAKE_INSTALL_DATADIR}/agent-core

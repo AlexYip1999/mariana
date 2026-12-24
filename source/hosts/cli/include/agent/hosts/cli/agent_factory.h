@@ -8,6 +8,7 @@
 #include "agent/core/memory.h"
 #include "agent/core/system_registry.h"
 #include "agent/hosts/cli/cli_config.h"
+#include "agent/hosts/cli/tool_catalog.h"
 #include "agent/runtime/agent.h"
 #include "agent/runtime/agent_runner.h"
 #include "agent/runtime/service_registry.h"
@@ -15,8 +16,6 @@
 
 namespace agent::hosts::cli
 {
-
-class ToolCatalog;
 
 /// 从 Host 服务构造 executor 和 Agent；不负责 I/O、参数或循环。
 class AgentFactory

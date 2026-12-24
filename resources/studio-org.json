@@ -1,0 +1,71 @@
+{
+  "id": "studio",
+  "name": "游戏工作室",
+  "steps": [
+    {
+      "name": "design",
+      "role": "gameplay",
+      "action": "design",
+      "decision": "approved",
+      "members": [
+        {
+          "id": "gameplay",
+          "label": "玩法策划",
+          "engine": "offline"
+        }
+      ]
+    },
+    {
+      "name": "story",
+      "role": "content",
+      "action": "story",
+      "decision": "approved",
+      "members": [
+        {
+          "id": "content",
+          "label": "内容策划",
+          "engine": "offline"
+        }
+      ]
+    },
+    {
+      "name": "plan",
+      "role": "technical",
+      "action": "plan",
+      "decision": "approved",
+      "members": [
+        {
+          "id": "technical",
+          "label": "技术负责人",
+          "engine": "offline"
+        }
+      ]
+    },
+    {
+      "name": "implement",
+      "role": "developer",
+      "action": "implement",
+      "decision": "approved",
+      "members": [
+        {
+          "id": "developer",
+          "label": "开发工程师",
+          "engine": "offline"
+        }
+      ]
+    },
+    {
+      "name": "test",
+      "role": "qa",
+      "action": "test",
+      "decision": "approved",
+      "members": [
+        {
+          "id": "qa",
+          "label": "战斗测试",
+          "engine": "offline"
+        }
+      ]
+    }
+  ]
+}

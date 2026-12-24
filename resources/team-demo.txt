@@ -1,0 +1,11 @@
+# 离线工单演示。未上报 check-links 前，两张工单都处在等待状态。
+/plan offline
+/team create studio offline
+/dispatch guide check-links 检查使用指南的链接
+/dispatch faq check-links 检查 FAQ 的链接
+/status
+/event available qa check-links
+/wait
+/status guide
+/status faq
+/exit

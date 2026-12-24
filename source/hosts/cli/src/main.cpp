@@ -17,6 +17,9 @@
 
 #include "agent/hosts/cli/host_runner.h"
 #include "agent/hosts/cli/platform_transport.h"
+#if defined(AGENT_HAS_ASSEMBLY)
+#include "agent/hosts/common/workspace_plan.h"
+#endif
 
 namespace
 {
@@ -77,6 +80,13 @@ int main(int argc, char** argv)
         {
             raw_args.assign(all_args.begin() + 1, all_args.end());
         }
+
+#if defined(AGENT_HAS_ASSEMBLY)
+        if (auto code = agent::hosts::common::TryPreviewWorkspace(raw_args, std::cout, std::cerr))
+        {
+            return *code;
+        }
+#endif
 
         agent::hosts::cli::HostEnvironment environment;
         environment.executable_path = executable_path;

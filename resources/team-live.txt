@@ -1,0 +1,9 @@
+# 可选真实模型测试。会调用两次 Codex 和一次 DSH，请先按接入文档配置账号和引擎。
+/plan acp resources/acp-team-codex-dsh.json
+/team create lab acp resources/acp-team-codex-dsh.json
+/dispatch task-6 uppercase Return the English word "sail" in all uppercase letters as the final answer. Synthetic text test only.
+/status task-6
+/event available qa uppercase
+/wait 390000
+/status task-6
+/exit

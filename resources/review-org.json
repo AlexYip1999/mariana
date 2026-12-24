@@ -1,0 +1,33 @@
+{
+  "id": "review",
+  "name": "交付评审组",
+  "steps": [
+    {
+      "name": "verify",
+      "role": "qa",
+      "action": "verify",
+      "decision": "approved",
+      "requires_method": true,
+      "members": [
+        {
+          "id": "qa",
+          "label": "验证专员",
+          "engine": "offline"
+        }
+      ]
+    },
+    {
+      "name": "review",
+      "role": "reviewer",
+      "action": "review",
+      "decision": "approved",
+      "members": [
+        {
+          "id": "reviewer",
+          "label": "独立评审",
+          "engine": "offline"
+        }
+      ]
+    }
+  ]
+}

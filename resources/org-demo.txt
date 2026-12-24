@@ -1,0 +1,13 @@
+/plan org resources/review-org.json
+/team create alpha org resources/review-org.json
+/dispatch review-01 build 检查发布说明
+/status review-01
+/event available qa build
+/wait 5000
+/status review-01
+/team close
+/team create beta org resources/studio-org.json
+/dispatch game-01 design 设计回合制游戏的基础规则
+/wait 5000
+/status game-01
+/team close
