@@ -1,9 +1,11 @@
 # agent-eval 离线评测
 
+启用装配库时，`agent-eval.exe --plan workspace` 和 CLI 使用同一份[内置工作区计划](../docs/agent-assembly.md)。单独运行此命令会输出绑定并退出，不加载任务或执行评测。
+
 `eval/` 提供 agent-core 的可复现离线评测：
 
 - `eval/tasks.json`：14 条固定任务，覆盖正常 ReAct 循环（单读 / 顺序双读 / 多步）、工具错误恢复（缺文件 / 未知工具）、fatal 协议错误（非法工具名 / 空回复 / `finish_reason=length`）、预算终止（`ModelCallLimit` / `ToolCallLimit`）、长期记忆召回（单轮注入 / 跨轮 `follow_up_inputs`）与只读工具（`list_dir` / `search_text`）。
-- `source/eval/`：`agent-eval` 可执行文件（单文件实现）。逐条执行任务、按 `expect` 判定，输出每任务一行结果与汇总，可选写 JSON 报告。
+- `source/eval/`：`agent-eval` 的[入口](../source/eval/src/main.cpp)负责参数和流程，独立模块负责[加载任务](../source/eval/src/task_loader.cpp)、[执行](../source/eval/src/task_runner.cpp)、[按 expect 判分](../source/eval/src/scoring.cpp)和[报告](../source/eval/src/report.cpp)。
 - **mock 模式**使用脚本化模型（`ScriptedChatModel`），零网络、无外部依赖、结果确定（除 `latency_ms` 外完全可复现）。记忆任务另用 `RecordingChatModel` 装饰器记录每次 `ChatRequest`，供 `request_contains` 校验召回是否真的注入了 prompt。
 
 ## 构建与运行
@@ -192,8 +194,8 @@ mock 模式下 14 条全部通过（`passed=14 total=14`）。
 
 ```cmake
 add_test(NAME agent_eval_mock
-    COMMAND agent-eval --tasks ${CMAKE_SOURCE_DIR}/eval/tasks.json --mode mock --min-pass-rate 0.7
+    COMMAND agent-eval --tasks ${CMAKE_SOURCE_DIR}/eval/tasks.json --mode mock --min-pass-rate 1.0
 )
 ```
 
-任务文件使用绝对路径，因此不依赖 ctest 的工作目录。
+CTest 要求所有确定性 mock 任务通过。单独运行评测程序时默认门槛仍为 0.7。任务文件使用绝对路径，因此不依赖 ctest 的工作目录。

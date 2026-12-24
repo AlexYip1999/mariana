@@ -50,8 +50,8 @@
 
 ## 4. 会话压缩（Phase 2）
 
-历史超过阈值时，Session 在每轮结束（提交/回滚之后）把最旧的轮次压成一条摘要 System 消息，
-保留最近 K 个 user turn 原文；下一轮发送时摘要随前导 System 消息一起保留。
+历史超过阈值时，Session 在提交历史后把最旧的轮次压成一条摘要 System 消息，
+保留最近 K 个用户轮次的原文。回滚时跳过压缩。下一轮发送时摘要随前导 System 消息一起保留。
 
 `MemoryPolicy` 压缩字段：
 
@@ -67,9 +67,11 @@
 - 摘要实现来自 `RunnerDependencies.summarizer`（`AgentRunner::Summarizer()` 暴露给 Session）；
 - `RuleBasedSummarizer`：离线确定、零模型调用，可作默认/降级；
 - `ModelSummarizer`：复用 `ChatModel`（可单独配便宜模型、temperature 0、`max_tokens` 封顶），
-  可挂 `fallback`（如 `RuleBasedSummarizer`）；摘要调用使用 `turn_timeout_ms` 作为截止时间；
+  可挂 `fallback`（如 `RuleBasedSummarizer`）。摘要沿用此次调用的取消令牌与剩余时限。
+  模型返回工具调用、空白正文或 `length` 等未正常结束的响应时，摘要器会尝试 `fallback`。
+  没有配置回退且未获得完整摘要时，Session 保留旧轮次。未提供结束原因的模型仍可返回纯文本摘要。
 - 压缩失败 / 摘要为空：**保留原历史**，不影响本轮；
-- 每次压缩会移除上一条摘要并生成新摘要（不累积重复摘要），`kSummaryMessagePrefix` 用于识别旧摘要；
+- 再次压缩时，摘要器同时接收旧摘要和即将移除的轮次。新摘要替换旧摘要。切换系统提示会保留已有摘要。
 - 压缩只改 `Conversation`，不改变 TurnRecord/工具执行记录。
 
 ## 5. CLI 持久化（JSONL）
@@ -79,16 +81,15 @@
 - 打开：`JsonlMemoryStore::Open(path, error)`；父目录不存在时自动创建，文件不存在时创建，然后逐行重放；
 - 追加式操作日志（每行一个 JSON）：`{"op":"remember","record":{...}}` / `{"op":"forget","id":"..."}` /
   `{"op":"clear_scope","scope":{...}}`；
-- 写入失败返回 `false` 并写 `error`，内存状态不变；重放遇到**带换行**的非法行时 `Open` 失败并报告行号
-  （撕裂尾行的例外见下）；
+- 写入失败返回 `false` 并写 `error`，内存状态不变。已有文件无法读取时，`Open` 返回错误，避免从空状态开始压缩。
 - `Records()` / `Size()` / `Path()` 供 Host 展示；召回语义与 `InMemoryMemoryStore` 完全一致。
-- **撕裂尾行容错**：`Open` 读取时，若文件最后一行没有换行结尾（进程崩溃/断电时只写了一半）：
-  - 该行是完整 JSON：正常重放，并在文件尾补写一个换行，保证后续追加不会与它粘成一行；
-  - 该行解析失败（被截断）：视为撕裂行忽略（不报错），并用一次压缩重写文件清掉残留；
-  - 其它**带换行**的非法行仍然报错：`failed to parse memory jsonl at line <N>: <detail>`（行号从 1 开始）。
-- **日志压缩**：`bool Compact(std::string& error)` 把当前记录重写成 remember 行（写 `path + ".tmp"` →
-  flush/close → 替换原文件（Windows 下先 remove 再 rename）→ 重新以 append 打开），锁内执行；
-  成功后操作计数清零；失败返回 `false` 并写 `error`，内存状态不变（原文件不变，或保留 `.tmp` 快照）。
+- **尾行恢复**仅适用于缺少末尾换行的日志。完整且受支持的操作会正常重放并补换行。
+  对象解析在文件末尾意外中断时，忽略该残行并通过一次压缩清理。
+  未知操作、非法字段、行内语法错误等会使 `Open` 失败，原件保持不变，错误包含从 1 开始的行号。
+- **日志压缩**由 `bool Compact(std::string& error)` 在锁内执行。先将有效记录写成同目录的 `path + ".tmp"`
+  快照，刷新并关闭，直接用 `rename` 覆盖原路径，最后重新打开追加流。
+  替换失败时原日志仍在，实例会尝试恢复追加流。若发现已有 `.tmp`，压缩会停止并保留该快照，供宿主核对。
+  此实现只保证同一实例内串行写入。多个 Agent 访问同一日志时需共享一个存储实例。
 - **自动压缩**：`Remember` / `Forget` / `ClearScope` 成功后累计操作数，当
   `ops >= 128 && ops >= 2 * records + 16` 时自动触发一次 `Compact`，避免日志相对记录数无限膨胀。
   自动压缩失败会被忽略（数据已落盘，下次写操作再试），不影响本次操作的返回值；手动 `Compact` 失败则返回错误。
@@ -106,6 +107,9 @@ agent-cli --memory .\memory.jsonl       # 启动参数；也可在配置里写 "
 ```
 
 - 开启后 `AgentFactory` 打开 `enable_recall`，召回作用域固定为 `cli:default`，因此新会话会加载同一 JSONL 并自动召回；
+- `/memory add` 用 `source_session` 记录来源。旧文件中 CLI 事实的单个 `cli` 标签仍可用于显式标签过滤，但不会触发文本召回。
+  除正文子串外，提问“请问张三的电话是多少？”会匹配以“张三的电话是”开头的事实。该规则只适用于 `cli:default` 中的 Fact，
+  支持“是多少、是什么、是谁、是哪里、是什么时候”，可带“请问”和中英文问号。其他问法可直接输入原文关键词。
 - 打开失败（路径不可用/文件损坏）会拒绝启动，避免静默丢记忆；单次写入失败由 `/memory add` 输出错误；
 - `Compact` 由 Store 内置（自动 + 手动），Host 无需自行重写文件；`/memory` 相关命令只改追加日志。
 
@@ -157,7 +161,7 @@ store->Remember(record, error);
 规则摘要（保留最近、排除 tool、预算）、Runner 注入位置与预算、关闭记忆时零注入、召回异常降级。
 
 `tests/jsonl_memory_store_test.cpp`：JSONL 打开/建目录、重开往返、更新、forget、clear_scope、
-排序/预算、非法行失败、撕裂尾行修复、完整尾行补换行、带换行非法行报错、手动/自动压缩。
+排序/预算、非法行失败、撕裂尾行修复、完整尾行补换行、未知操作保留原件、已有快照保护、Windows 替换失败后的续写和重开、手动/自动压缩。
 
 `tests/session_memory_test.cpp`：Session 压缩（保留最近 K 轮、摘要消息替换旧轮次）、压缩失败/关闭时保留历史、
 `ModelSummarizer` 的请求参数（temperature 0 / max_tokens）、截断与 fallback。

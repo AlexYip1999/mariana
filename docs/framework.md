@@ -381,6 +381,8 @@ void AgentManager::DrainGameThreadTasks();
 
 ## 8. 组件组合
 
+后续方案见[插件、ECS 与事件驱动架构提案](agent-world-design.md)及[三个项目的源码对照](agent-world-sources.md)。提案将下文规划的 `ComponentCatalog` 称为 `CapabilityCatalog`，把组件一词留给实体数据。CLI 和 Eval 先共用静态工厂，按需增加装配计划。多 Agent 编排中的会话、订阅与命令调度分开管理。以下名称和阶段安排保留原规划，当前实现以[运行时契约](runtime-architecture.md)为准。
+
 ### 8.1 现在的优先级
 
 当前**不实现** Catalog/Blueprint/Builder 三件套。

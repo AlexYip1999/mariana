@@ -20,6 +20,62 @@ Runner 在提交历史前拦截非法输出）与 A2 余量只读工具 `list_di
 仓库里**还没有 UE 插件**；`hosts/unreal/` 只是规划。`source/hosts/reference/` 是纯 C++ 参考 Host Adapter
 （SendAsync/worker、RunHandle/generation、主线程 ToolScheduler、迟到结果抑制），UE 侧可按它对齐实现。
 
+## Mariana Desktop 客户端
+
+Windows x64 支持托盘运行、独立协作窗口、本地文件预览和交付物导出。见 [客户端安装、构建和回归](docs/desktop.md)。客户端内置本地 Hub 服务，也可以从菜单打开浏览器界面。
+
+## 用 Mariana Hub 管理 Agent 对话和虚拟团队
+
+在仓库根目录启动本机工作台，需要 Node.js 22.12 或更新版本。打开 [Mariana Hub](http://127.0.0.1:4317/)，在「会话」里和单个 Agent 讨论，打开输入框下方的「团队模式」后即可选择项目和工作组。点击消息上的「引用到团队」会把这一条放入可编辑的目标草稿。团队不会自动收到单聊记录。
+
+```powershell
+cmake --preset vs2022
+cmake --build --preset debug --target agent-hub-host
+npm.cmd --prefix apps/hub run build
+node .\apps\hub\server.mjs
+```
+
+在 [组织管理](http://127.0.0.1:4317/#team) 创建项目、工作组和岗位。回到会话后生成开工方案，核对助理安排的人选和依赖，批准后查看执行流程，验收或退回修改。点击「引用到单聊」可继续讨论交付。组织管理仍提供原有的手动派工、助理拆单和历史任务入口。
+
+在会话侧栏打开「Agent 库」，选择现有助手或新建 Agent。创建项目助理或添加岗位时选择「复用 Agent」，即可让同一 Agent 加入不同的虚拟团队。职责、能力、技能和记忆共用，私聊历史、岗位别名和项目任务各自独立。离线模式可演练整个流程。详见 [Hub 使用与架构](docs/hub.md)。原有 CLI 命令仍可独立使用。
+
+要给 Agent 配置自己的团队，在「Agent 库」保存成员档案，选择各自的模型、职责、技能和记忆，再从上级档案的「子团队」添加直属成员。支持两层下级，可跨 Codex、Claude Code 和 DSH 逐级汇报。单聊、手动派工和助理拆单共用这个配置。详见 [配置子团队](docs/hub.md#配置子团队)。
+
+需要按任务选人时，为对应的主管勾选「自主派工」。主管可以自己做，也可以根据直属成员的岗位能力拆分任务，让独立工作并行、有关联的工作依次交接。审核时可定向退回一次，受影响的后续工作随之重做。默认关闭，已有团队仍按原来顺序执行。详见 [自主派工与复审](docs/hub.md#自主派工与复审)。
+
+在会话的「协作动态」中查看[子任务实时进度](docs/hub.md#子任务实时进度)。普通工单、固定子团队、自主派工和原生子 Agent 共用进度通道。多张工单按事件到达顺序合并展示，能看到谁给谁派工、谁已反馈、退回原因和重做范围。执行结束后可点击「回放过程」逐条重看。
+
+也可以在「Agent 库」为 Codex、Claude Code 或 DSH 勾选「原生子 Agent 协作」，保存后，该 Agent 可在单聊和获批工单中调用两名同引擎的子 Agent 分工与复核。此开关默认关闭。协作会增加模型调用和费用。配置要求、回执和真实接力验证见 [原生子 Agent 协作](docs/hub.md#原生子-agent-协作)。
+
+## 从命令行创建团队
+
+在仓库根目录运行。示例用脚本模型完成两张工单，无需 API Key。
+
+```powershell
+cmake --preset vs2022
+cmake --build --preset debug --target agent-cli
+.\build\vs2022\bin\Debug\agent-cli.exe --team --script .\resources\team-demo.txt
+```
+
+去掉 `--script` 和文件名可进入交互模式。通过 `/team create studio` 创建团队，`/dispatch` 发布任务，`/event` 上报能力，`/status` 查询进度。详见[命令及完整示例](docs/agent-world.md)，支持原生 Agent 和外部 ACP 引擎。
+
+## 离线运行多 Agent 协作
+
+团队示例从名单装配成员。交付事件到达后，工单等待合格的 QA，再由负责人复核、下游执行。商人示例用同一套实体和事件机制处理库存变化。两个示例都可离线运行。
+
+```powershell
+cmake --preset vs2022
+cmake --build --preset debug --target agent-team-demo agent-market-demo agent-mixed-demo
+.\build\vs2022\bin\Debug\agent-team-demo.exe --config .\resources\team.json --plan
+.\build\vs2022\bin\Debug\agent-team-demo.exe --config .\resources\team.json
+.\build\vs2022\bin\Debug\agent-market-demo.exe
+.\build\vs2022\bin\Debug\agent-mixed-demo.exe
+```
+
+详见[多 Agent 接入与事件规则](docs/agent-world.md)和[按能力装配 Agent](docs/agent-assembly.md)。`AGENT_CORE_BUILD_ORCHESTRATION` 和 `AGENT_CORE_BUILD_ASSEMBLY` 默认开启，可分别关闭。关闭装配后可直接无参运行 `agent-team-demo.exe`。原单 Agent 宿主无需链接新库。
+
+`agent-mixed-demo` 用两个模拟外部成员和一个原生 Agent 跑通同一工单。在 Windows 上还可构建 `agent-acp`，通过 ACP 接入 Codex、Claude Code 和 DSH。详见[异构 Agent 接入与测试](docs/agent-endpoints.md)。关闭 `AGENT_CORE_BUILD_CONNECTORS` 可省略外部连接器，离线示例仍可运行。
+
 ## 目录
 
 | 路径 | 说明 |
@@ -27,6 +83,8 @@ Runner 在提交历史前拦截非法输出）与 A2 余量只读工具 `list_di
 | `source/` | 源码根目录：每个模块自包含 `include/` + `src/` + `CMakeLists.txt`（见 `source/README.md`） |
 | `source/core/` | 引擎无关核心：`include/agent/` 公共 API + `src/` 实现 |
 | `source/integrations/` | 外部集成：模型、传输、存储等平台/协议实现 |
+| `source/integrations/connectors/` | Windows 进程管理及外部智能体 ACP 连接器 |
+| `source/hosts/acp/` | 引擎握手、单次文本任务和异构工单示例 |
 | `source/integrations/transport/` | 传输层：`HttpTransport` 接口 + Windows 临时 `WinHttpTransport`；跨平台将换 libcurl |
 | `source/integrations/model/` | 模型层：`ChatModel` 接口在 core，`OpenAiChatModel` 在 integrations |
 | `source/runtime/` | 通用 Agent 运行时：`Agent`（身份 + `AgentScope` + 会话 + `AgentDependencies`）、scoped `ServiceRegistry`、`AgentSession`（`Send`）、`AgentExecutor`、`AgentRunner`、`RunContext::Create`、`ExecutionId`、`TurnTransaction`、`TurnWorkspace`、`RunOutcome`、`TurnRecord::ToEvent`、`ToolDispatcher`、`ToolDescriptor`、`ValidateComposition`、`ToolRegistry`、`ToolPolicy`/`ContextPolicy`/`ToolOutputPolicy` |
@@ -34,9 +92,14 @@ Runner 在提交历史前拦截非法输出）与 A2 余量只读工具 `list_di
 | `source/plugins/traces/` | JSONL trace 插件：默认开启，记录 turn/model/tool/usage，内容截断与 key 脱敏；usage 聚合与 trace viewer |
 | `source/plugins/memory/` | 记忆插件：`NoopMemoryStore` / `InMemoryMemoryStore` / `JsonlMemoryStore` / `RuleBasedSummarizer` / `ModelSummarizer`（Phase 1/2） |
 | `source/plugins/metrics/` | metrics 插件：token/速度/缓存/上下文/费用统计 |
-| `source/hosts/cli/` | 宿主 #1：命令行（`agent-cli`，交互式；启动仅 `--help/--version/--config/--memory`，其他用命令） |
+| `source/hosts/cli/` | 交互式命令行，支持独立预览 `--plan workspace` |
 | `source/hosts/reference/` | 纯 C++ 参考 Host Adapter：`SendAsync`/worker、`RunHandle`/generation、主线程 ToolScheduler、迟到结果抑制（UE 接入的对照实现） |
-| `tests/` | 单元测试（doctest，214 个 TEST_CASE / 12 个 CTest target，含 DoD、eval mock、Memory、Validator、工具） |
+| `source/assembly/` | 按能力声明解析依赖、检查授权、预览及创建会话 |
+| `source/orchestration/` | 管理实体和组件，按会话调度命令，处理类型化事件、取消和结果通知 |
+| `source/hosts/common/` | CLI 和 Eval 共用的工作区工具工厂 |
+| `source/hosts/team/` | 离线协作示例、岗位规则和工单状态 |
+| `source/hosts/market/` | NPC 库存阈值与补货建议示例，无模型调用 |
+| `tests/` | doctest 单元测试及 CTest 集成测试，覆盖单 Agent 运行时、各宿主、工具和多 Agent 编排 |
 | `scripts/` | 格式化 / 检查 / 校验脚本（PowerShell） |
 | `third_party/` | 单头依赖（nlohmann/json、doctest） |
 | `.dsh/skills/` | 项目级 DSH skill（`cpp-code-style` 代码规范） |
@@ -107,7 +170,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1        
 - `resources/config.json`（提交到仓库）：共享默认值，不含密钥；构建时复制到 exe 同目录；
 - `config.local.json`（gitignore）：本机覆盖，只写需要改的字段，字段级覆盖 shared；
 - 内置默认值兜底；`--config <path>` 显式指定时只加载该文件；
-- `tool_names` 为空数组表示禁用工具；非空名字必须存在于 ToolRegistry（CLI 当前只注册 `read_file`）；
+- `tool_names` 为空数组表示禁用工具；非空名字必须存在于 ToolRegistry（CLI 默认注册 `read_file`、`list_dir`、`search_text`）；
 - `max_context_chars` 控制发送给模型的 conversation 字符预算（0 = 不裁剪，默认 120000）；
 - `timeout_ms` 是每次模型 HTTP 请求的总时限（默认 30000 ms，必须为正整数），包含响应正文接收；
 - `turn_timeout_ms` 限制整轮总耗时（默认 120000 ms）；`max_tool_calls` / `max_tool_output_bytes` 限制工具尝试次数和正文总输出（默认 64 / 32768）；
@@ -118,6 +181,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1        
 ## 设计文档
 
 - [框架设计](docs/framework.md)
+- [插件、ECS 与事件驱动架构提案](docs/agent-world-design.md)（能力装配、事件响应、会话调度、分批重构与离线验收）
+- [ecs-agent、Polaris 与 SObjectizer 源码对照](docs/agent-world-sources.md)（固定版本、关键路径、测试和设计取舍）
 - [Agent 循环设计](docs/agent-loop-design.md)
 - [运行时架构](docs/runtime-architecture.md)
 - [安全与密钥管理](docs/security.md)

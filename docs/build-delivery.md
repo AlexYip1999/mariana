@@ -10,13 +10,25 @@ agent-core/
 ├── include/agent/{core,runtime,transport,model,plugins/*}/...   # 公共头文件
 ├── lib/agent_core.lib
 ├── lib/agent_runtime.lib
+├── lib/agent_assembly.lib         # 可选，与 include/agent/assembly/ 一起交付
+├── lib/agent_connectors.lib       # Windows 可选，与 include/agent/connectors/ 及 share/agent-core/acp/ 一起交付
+├── lib/agent_orchestration.lib    # 可选，与 include/agent/orchestration/ 一起交付
+├── lib/agent_memory.lib
 ├── lib/agent_model.lib
 ├── lib/agent_metrics.lib
 ├── lib/agent_tools.lib
 ├── lib/agent_traces.lib
 ├── lib/agent_transport.lib        # 仅 Windows；UE 用 FHttpTransport，通常不需要
-└── share/doc/agent-core/          # README / LICENSE / NOTICE / docs
+└── share/agent-core/              # README / LICENSE / NOTICE / docs
 ```
+
+装配库和编排库各自依赖 `agent_runtime` 和 `agent_core`，可独立开启或关闭。Windows 外部连接器依赖编排库。已有单 Agent 宿主无需增加链接依赖。安装时随库提供对应的头文件和文档，示例宿主和配置文件保留在源码仓库。
+
+| CMake 选项（默认 ON） | 附加库 | 能力 |
+|---|---|---|
+| `AGENT_CORE_BUILD_ASSEMBLY` | `agent_assembly` | [能力装配与预览](agent-assembly.md) |
+| `AGENT_CORE_BUILD_ORCHESTRATION` | `agent_orchestration` | [实体、事件和会话调度](agent-world.md) |
+| `AGENT_CORE_BUILD_CONNECTORS` | `agent_connectors` | [外部智能体 ACP 端点](agent-endpoints.md)，仅 Windows 且启用编排时构建，运行所需的 Node 和引擎由宿主提供 |
 
 ## 2. 两套构建预设
 

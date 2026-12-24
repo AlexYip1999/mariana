@@ -64,6 +64,9 @@ include/agent/hosts/reference/reference_host.h  参考 Host Adapter（非生产�
   `RunOptions{stop_token, timeout, run_id}`；`run_id` 为空时 runtime 生成。
 - `AgentSession`：同 Session 同时只允许一个 `Send`（Busy），不同 Session 可并行；
   `ClearHistory` / `SetProfile` / `Reconfigure` 在运行中返回 false。
+  省略 `systems` 时，Session 复用执行器提供的 `SystemRegistry`。构造时两者提供不同注册表会抛出
+  `std::invalid_argument`。`Agent::Reconfigure` 和 `AgentSession::Reconfigure` 遇到不同注册表时返回 false，
+  原有执行器、配置和历史均保留。替换 Runner 时请复用原有的 `RunnerDependencies.systems`。
 - `AgentRunner`：默认执行器；构造时快照 `ToolRegistry`；依赖见 `RunnerDependencies`。
 - 线程契约：**一个 Agent 只在一个 worker 线程上串行 Send**；core 对象不要跨线程共享
   （共享的 model/transport 必须线程安全或 per-Agent 实例）。

@@ -318,7 +318,11 @@ struct ToolDescriptor
 - 同线程重入也返回 `Busy`，避免死锁；
 - `ClearHistory`、`SetProfile`、`Reconfigure` 在运行中返回 false；
 - 不同 Session 可以并行；
-- 每个 Session 使用独立 Runner、`SystemRegistry`、metrics、tracer；AgentScope 与 Executor 必须使用同一个 `SystemRegistry` 实例，Agent 构造时会校验；
+- 每个 Session 使用独立 Runner、`SystemRegistry`、metrics、tracer。AgentScope、Session、Executor 共享同一注册表，
+  构造时若显式传入的实例冲突会抛出 `std::invalid_argument`。单独构造 Session 时优先采用执行器的注册表，
+  双方都未提供时创建一份。自定义执行器可以不提供注册表。
+- `Reconfigure` 保持注册表不变。新执行器声明了另一注册表时，切换返回 false，原配置、执行器和历史保持不变。
+  更换工作区时使用原有的 `RunnerDependencies.systems`，保证 Turn、模型和工具事件由同一组观察者接收。
 - 共享的 model/transport/tool 实例必须线程安全，或由 host 按 Session 创建独立实例；
 - `SystemNotifier` 在同一执行线程同步通知，遍历前快照观察者，异常被隔离；
 - `TurnStarted` 由 Session 在本轮开始前发出；`TurnFinished` 在 Session commit/rollback 之后发出；
