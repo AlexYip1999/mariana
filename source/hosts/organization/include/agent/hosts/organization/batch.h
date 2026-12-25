@@ -17,7 +17,11 @@ class Batch
 {
   public:
     using Factory = std::function<std::unique_ptr<orchestration::AgentEndpoint>(const std::string& memberId)>;
-    explicit Batch(const nlohmann::json& request, Factory factory = {}, Progress progress = {});
+    struct Sessions;
+    static std::shared_ptr<Sessions> CreateSessions();
+    static nlohmann::json SessionControl(Sessions& sessions, const nlohmann::json& request);
+    explicit Batch(const nlohmann::json& request, Factory factory = Factory(), Progress progress = Progress(),
+                   std::shared_ptr<Sessions> sessions = nullptr);
     ~Batch();
 
     Batch(const Batch&) = delete;

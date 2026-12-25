@@ -218,7 +218,11 @@ class AcpEndpoint final : public AgentEndpoint
                 {
                     return {EndpointStatus::Failed, {}, "ACP: input_limit", {}};
                 }
-                payload["input"] = m_config.instructions.empty() ? *input : m_config.instructions + "\n\n" + *input;
+                payload["input"] = m_channel ? "Next work order. Use this order ID and current requirements. "
+                                               "Return only the same three-field JSON format.\n\n" +
+                                                   *input
+                                   : m_config.instructions.empty() ? *input
+                                                                   : m_config.instructions + "\n\n" + *input;
                 if (!m_config.model.empty())
                 {
                     constexpr auto letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -255,12 +259,30 @@ class AcpEndpoint final : public AgentEndpoint
                     stream.Read(line, *request, m_config.progress);
                 };
             }
-            process.input = payload.dump();
-            auto result = detail::RunProcess(process);
+            const bool retained = input && m_config.session_pressure && !m_config.native_team;
+            if (retained)
+            {
+                process.args.emplace_back("--role-session");
+                if (!m_channel)
+                {
+                    m_channel = detail::OpenChannel(process);
+                }
+                payload["turn"] = ++m_turn;
+            }
+            process.input = payload.dump() + (retained ? "\n" : "");
+            auto result = retained ? m_channel->Exchange(process) : detail::RunProcess(process);
             auto reply = Json::parse(std::string_view(result.output).substr(stream.Offset()), nullptr, false);
             if (result.exit_code != 0 || !reply.is_object() || !reply["ok"].is_boolean())
             {
                 return {EndpointStatus::Failed, {}, "invalid ACP bridge response", {}};
+            }
+            if (retained && reply["ok"] == true)
+            {
+                if (reply.value("turn", 0u) != m_turn)
+                {
+                    return {EndpointStatus::Failed, {}, "invalid ACP turn", {}};
+                }
+                m_config.session_pressure->store(reply.value("compact", false));
             }
             if (reply["ok"] == true && reply["text"].is_string())
             {
@@ -301,6 +323,8 @@ class AcpEndpoint final : public AgentEndpoint
 
   private:
     AcpConfig m_config;
+    std::unique_ptr<detail::ProcessChannel> m_channel;
+    unsigned m_turn = 0;
 };
 
 } // namespace

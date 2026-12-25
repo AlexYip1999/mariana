@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUp, ArrowUpRight, Paperclip, Square, UsersRound, X } from 'lucide-react'
 import { roster } from './Conversation'
-import { engines, type Engine, type Group, type Project } from './model'
+import { engines, type Engine, type Group, type Project, type WorkflowChoice } from './model'
+import { WorkflowPicker } from './Workflows'
 import './Composer.css'
 
 export type Draft = { team: boolean; personal: string; goal: string; projectId: string; groupId: string }
@@ -27,7 +28,8 @@ type Props = {
     acp: boolean
     onSend: (text: string) => void
     onCancel: () => void
-    onPlan: (project: Project, group: Group, text: string) => void
+    onPlan: (project: Project, group: Group, text: string, workflow?: WorkflowChoice) => void
+    onWorkflowState: (project: Project, group: Group, fields: Record<string, unknown>) => void
     onManage: (path?: string) => void
 }
 
@@ -106,7 +108,7 @@ export function teamTarget(projects: Project[], { projectId, groupId }: Draft) {
 }
 
 export function Composer({ draft, change, projects, engine, nativeTeam, subteamSize, supportsNativeTeam,
-    autonomous, supportsAutonomy, busy, invalid, pending, acp, onSend, onCancel, onPlan, onManage }: Props) {
+    autonomous, supportsAutonomy, busy, invalid, pending, acp, onSend, onCancel, onPlan, onManage, onWorkflowState }: Props) {
     const { team } = draft
     const value = team ? draft.goal : draft.personal
     const input = useRef<HTMLTextAreaElement>(null)
@@ -174,6 +176,9 @@ export function Composer({ draft, change, projects, engine, nativeTeam, subteamS
                         <span>{seats?.size} 人可用</span></>}
             </div>
         </div>}
+        {team && project && group && <WorkflowPicker key={project.id + group.id} project={project} groupId={group.id}
+            text={text} busy={busy || !!invalid} onChoose={workflow => onPlan(project, group, text, workflow)}
+            onState={fields => onWorkflowState(project, group, fields)} />}
         <textarea ref={input} rows={2} aria-label={team ? '团队目标' : '消息内容'} readOnly={busy}
             placeholder={team ? '描述任务目标和验收要求，批准方案后才会派工' : '输入消息，Shift + Enter 换行'}
             value={value} onChange={event => change(team ? { ...draft, ...target, goal: event.target.value }

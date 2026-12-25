@@ -1,6 +1,7 @@
 // One trusted request and one final reply. Native jobs can opt in to a
 // bounded stream of lifecycle events before the reply.
 import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
 import { resolveEngine, resolveNative } from './engines.mjs';
 
@@ -32,13 +33,12 @@ function modelChoice(engine, model, option) {
     throw new Failure('model_unavailable');
 }
 
-async function* frames(stdout) {
+async function* frames(stdout, meter) {
     stdout.setEncoding('utf8');
     let buffer = '';
-    let bytes = 0;
     for await (const chunk of stdout) {
-        bytes += Buffer.byteLength(chunk);
-        if (bytes > 2_000_000) throw new Failure('protocol_limit');
+        meter.bytes += Buffer.byteLength(chunk);
+        if (meter.bytes > 2_000_000) throw new Failure('protocol_limit');
         buffer += chunk;
         let end;
         while ((end = buffer.indexOf('\n')) !== -1) {
@@ -53,7 +53,7 @@ async function* frames(stdout) {
     throw new Failure('disconnected');
 }
 
-async function exchange({ engine, operation, input, model: selected, artifactReply }, spec) {
+async function exchange({ engine, operation, input, model: selected, artifactReply }, spec, requests) {
     // Claude ACP resolves its startup model before advertising the catalog.
     // Scope the hint to this subprocess and verify the exact selection again
     // after session/new, since the adapter permits fuzzy startup aliases.
@@ -62,7 +62,8 @@ async function exchange({ engine, operation, input, model: selected, artifactRep
         env: claudeModel ? { ...spec.env, ANTHROPIC_MODEL: claudeModel } : spec.env,
         windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'ignore'],
     });
-    const incoming = frames(child.stdout);
+    const meter = { bytes: 0 };
+    const incoming = frames(child.stdout, meter);
     child.on('error', () => child.stdout.destroy());
     child.stdin.on('error', () => child.stdout.destroy());
     const send = packet => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...packet }) + '\n');
@@ -71,6 +72,7 @@ async function exchange({ engine, operation, input, model: selected, artifactRep
     let messageId;
     let attemptedTool = false;
     let noticeError = false;
+    let compact = false;
 
     // Exactly one outgoing request is outstanding. ACP may interleave notifications and client requests.
     async function call(id, method, params) {
@@ -101,6 +103,8 @@ async function exchange({ engine, operation, input, model: selected, artifactRep
             }
             if (frame.method !== 'session/update' || !sessionId || frame.params?.sessionId !== sessionId) continue;
             const update = frame.params.update;
+            if (update?.sessionUpdate === 'usage_update' && Number.isSafeInteger(update.size) && update.size > 0 &&
+                Number.isSafeInteger(update.used) && update.used >= update.size * .75) compact = true;
             if (update?.sessionUpdate === 'notice' && update.severity === 'error') {
                 if (requiresAgreement(update.message)) throw new Failure('agreement_required');
                 noticeError = true;
@@ -159,12 +163,30 @@ async function exchange({ engine, operation, input, model: selected, artifactRep
             }
         }
         if (attemptedTool) throw new Failure('tools_disallowed');
-        const result = await call(3, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: input }] });
-        if (attemptedTool) throw new Failure('tools_disallowed');
-        if (result.stopReason === 'cancelled') throw new Failure('cancelled');
-        if (noticeError) throw new Failure('engine_error');
-        if (result.stopReason !== 'end_turn' || !answer.trim()) throw new Failure('incomplete_turn');
-        return answer;
+        for (let turn = 1; ; turn++) {
+            const result = await call(turn === 1 ? 3 : turn + 3, 'session/prompt',
+                { sessionId, prompt: [{ type: 'text', text: input }] });
+            if (attemptedTool) throw new Failure('tools_disallowed');
+            if (result.stopReason === 'cancelled') throw new Failure('cancelled');
+            if (noticeError) throw new Failure('engine_error');
+            if (result.stopReason !== 'end_turn' || !answer.trim()) throw new Failure('incomplete_turn');
+            if (!requests) return answer;
+            const { inputTokens, cachedReadTokens } = result.usage ?? {};
+            if (Number.isSafeInteger(inputTokens) && inputTokens >= 4096 &&
+                Number.isSafeInteger(cachedReadTokens) && cachedReadTokens >= 0 &&
+                cachedReadTokens < inputTokens * .25) compact = true;
+            process.stdout.write(JSON.stringify({ ok: true, turn, text: answer, compact }) + '\n');
+            const line = await requests.next();
+            if (line.done) return;
+            const next = parse(line.value);
+            if (next.turn !== turn + 1 || next.operation !== operation || next.engine !== engine ||
+                next.model !== selected || next.nativeTeam || next.artifactReply) throw new Failure('invalid_request');
+            answer = '';
+            messageId = undefined;
+            compact = false;
+            meter.bytes = 0;
+            input = next.input;
+        }
     } finally {
         child.stdin.destroy();
         child.stdout.destroy();
@@ -214,13 +236,8 @@ async function delegate({ engine, input, model, progress }) {
     }
 }
 
-async function main() {
-    let data = '';
-    process.stdin.setEncoding('utf8');
-    for await (const part of process.stdin) {
-        data += part;
-        if (data.length > 512_000) throw new Failure('input_limit');
-    }
+function parse(data) {
+    if (data.length > 512_000) throw new Failure('input_limit');
     const request = JSON.parse(data);
     if (!identities.has(request?.engine) || !['probe', 'execute'].includes(request.operation) ||
         (request.operation === 'execute' && (typeof request.input !== 'string' || !request.input.trim()))) {
@@ -232,6 +249,33 @@ async function main() {
         !/^[A-Za-z0-9][A-Za-z0-9._:/+\[\]-]{0,127}$/.test(request.model))) {
         throw new Failure('model_unavailable');
     }
+    return request;
+}
+
+async function main() {
+    const lines = process.argv[2] === '--role-session'
+        ? createInterface({ input: process.stdin, crlfDelay: Infinity }) : null;
+    const requests = lines?.[Symbol.asyncIterator]();
+    try {
+        let data = '';
+        if (requests) data = (await requests.next()).value;
+        else {
+            process.stdin.setEncoding('utf8');
+            for await (const part of process.stdin) {
+                data += part;
+                if (data.length > 512_000) throw new Failure('input_limit');
+            }
+        }
+        const request = parse(data);
+        if (requests && (request.turn !== 1 || request.operation !== 'execute' || request.nativeTeam ||
+            request.artifactReply)) throw new Failure('invalid_request');
+        return await dispatch(request, requests);
+    } finally {
+        lines?.close();
+    }
+}
+
+async function dispatch(request, requests) {
     if (request.nativeTeam === true && request.operation === 'execute') return delegate(request);
     if (request.nativeTeam !== undefined && request.nativeTeam !== false) throw new Failure('invalid_request');
     let spec;
@@ -240,10 +284,11 @@ async function main() {
     } catch {
         throw new Failure('adapter_unavailable');
     }
-    return { ok: true, text: await exchange(request, spec) };
+    const text = await exchange(request, spec, requests);
+    if (!requests) return { ok: true, text };
 }
 
 const reply = await main().catch(error => ({
     ok: false, code: error instanceof Failure ? error.message : 'protocol_error',
 }));
-process.stdout.write(JSON.stringify(reply) + '\n');
+if (reply) process.stdout.write(JSON.stringify(reply) + '\n');

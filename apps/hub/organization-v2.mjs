@@ -13,6 +13,10 @@ const VALID_STRATEGIES = new Set([
     'parallel_contract',
 ]);
 
+export function requiresReview(step) {
+    return step.humanGate === true || !step.verifier || ['human', 'schema-fields'].includes(step.verifier.id);
+}
+
 // Assign stable cross-version nodeId for each logical step. Models are never allowed
 // to supply or override nodeId. Only verified 1-to-1 continuations inherit prior nodeIds.
 export function assignNodeIds(steps, priorSteps = []) {
@@ -130,6 +134,7 @@ export function parsePlanV2(rawString, roster, verifierRegistry = null, approved
             });
         }
 
+        check(!step.after.length || Array.isArray(step.inputs), id + ' 缺少交接声明，纯顺序依赖请明确填写 inputs: []。');
         if (step.inputs !== undefined) {
             check(Array.isArray(step.inputs) && new Set(step.inputs.map(e => e?.from)).size === step.inputs.length,
                 id + ' 的输入必须逐个来源声明。');
@@ -174,7 +179,7 @@ export function parsePlanV2(rawString, roster, verifierRegistry = null, approved
                 ...(entry?.hash && { hash: entry.hash, runs: entry.runs }) };
         }
         check(step.humanGate === undefined || typeof step.humanGate === 'boolean', id + ' 人工验收设置无效。');
-        if (step.humanGate || normalized.verifier?.id === 'human') normalized.humanGate = true;
+        if (step.humanGate || requiresReview(normalized)) normalized.humanGate = true;
 
         byId.set(id, normalized);
         return normalized;

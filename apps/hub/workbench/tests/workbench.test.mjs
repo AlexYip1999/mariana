@@ -726,6 +726,71 @@ test('hive opens the original approval, parallel orders, join and acceptance dia
         assert.deepEqual(errors, [])
     })
 
+test('workbench defaults to the approved role context, supports one-off opt-out and clears it without deleting tasks',
+    { skip: process.platform !== 'win32', timeout: 90000 }, async context => {
+        const { page, hub, button, click, errors } = await workbench(context, async options => {
+            const name = '@agentclientprotocol/claude-agent-acp'
+            const adapter = path.join(options.home, 'node_modules', name)
+            await mkdir(adapter, { recursive:true })
+            await writeFile(path.join(adapter, 'package.json'), JSON.stringify({ name, bin:'index.mjs' }))
+            await copyFile(new URL('../../tests/fixtures/pooled-acp.mjs', import.meta.url), path.join(adapter, 'index.mjs'))
+            const env = process.env
+            try {
+                process.env = { SystemRoot:env.SystemRoot, TEMP:options.home, TMP:options.home,
+                    MARIANA_NODE:process.execPath, MARIANA_ACP_ROOT:options.home }
+                return await startHub({ ...options, executable:env.MARIANA_HUB_HOST })
+            } finally { process.env = env }
+        })
+        const token = (await (await fetch(hub.url)).text()).match(/name="hub-token" content="([a-f0-9]+)"/)[1]
+        async function api(op, fields = {}) {
+            const response = await fetch(hub.url + '/api', { method:'POST', body:JSON.stringify({op,...fields}),
+                headers:{origin:hub.url, 'x-hub-token':token, 'content-type':'application/json'} })
+            const result = await response.json()
+            assert.ok(result.ok, result.error)
+            return result.data
+        }
+        const {chatId:conversationId} = await api('chat.create', { name:'主会话', engine:'offline' })
+        const {projectId,groupId} = await api('project.create', { name:'复用试点', assistant:{name:'调度台'} })
+        await api('project.add', { projectId, groupId, name:'货款岗', engine:'claude-code', skills:['货款岗'] })
+        await api('project.organization', { projectId, enabled:true })
+        const confirmations = []
+        page.on('dialog', dialog => {
+            confirmations.push(dialog.message())
+            return dialog.accept()
+        })
+        for (const text of ['只需货款岗首稿','只需货款岗调整','只需货款岗单次','只需货款岗重新开始']) {
+            const {taskId} = await api('project.auto', {projectId,groupId,conversationId,text,requestId:crypto.randomUUID()})
+            await page.goto(hub.url + '/#team/' + projectId + '/' + groupId + '/' + taskId)
+            await page.reload()
+            const opt = page.getByRole('checkbox', {name:'启用本次岗位会话复用'})
+            await opt.waitFor()
+            assert.equal(await opt.isChecked(), true)
+            if (text.endsWith('调整')) {
+                await page.getByText(/1 次已验收/).click()
+                await page.getByText('交付 只需货款岗首稿', {exact:true}).waitFor()
+            }
+            const isolated = text.endsWith('单次')
+            if (isolated) await opt.uncheck()
+            const approval = page.waitForRequest(request => request.url().endsWith('/api') &&
+                request.method() === 'POST' && request.postDataJSON().op === 'project.approve')
+            await click('批准并开工')
+            const fields = (await approval).postDataJSON()
+            assert.equal(fields.confirm, true)
+            assert.equal(!!fields.roleSessionPin, !isolated)
+            assert.match(confirmations.at(-1), isolated ? /本次独立执行/ : /本次启用岗位会话复用/)
+            await click('通过并继续')
+            await click('验收通过')
+            await page.getByText('已验收的交付', {exact:true}).waitFor()
+        }
+        const clear = button('清理本会话岗位记忆')
+        await clear.click()
+        await clear.waitFor({state:'hidden'})
+        const tasks = (await api('project.list')).projects[0].tasks
+        assert.deepEqual(tasks.map(task=>task.steps[0].roleRun?.mode), ['fresh',undefined,'continue','fresh'])
+        assert.ok(tasks.every(task=>!task.hasRoleMemory && task.stage==='done'))
+        assert.deepEqual(errors,[])
+    })
+
 test('two browser tabs approving the same verified human gate cause only one downstream execution',
     { skip: process.platform !== 'win32', timeout: 45000 }, async t => {
         const { page, hub, dataDir, button } = await workbench(t, async options => {
@@ -780,6 +845,8 @@ test('two browser tabs approving the same verified human gate cause only one dow
         await Promise.all(tabs.map(tab => button('通过并继续', tab).click()))
         await both
         assert.equal(responses.filter(r => r.ok).length, 1)
+        await page.getByLabel('D2 审阅意见').waitFor()
+        await button('通过并继续').click()
         await button('验收通过').waitFor()
         await second.reload()
         await button('验收通过', second).waitFor()
@@ -832,6 +899,55 @@ test('partial rework remains approvable in the originating chat after reload', {
   assert.deepEqual(errors,[])
 })
 
+test('project workflow can be saved, matched and approved in another conversation', { timeout: 50000 }, async t => {
+    const { page, dataDir, hub, click, switchTo, createProjectTeam, errors } = await workbench(t)
+    const team = page.getByRole('switch', { name: '团队模式' })
+    const target = page.getByLabel('团队目标', { exact: true })
+    const chat = async () => {
+        await click('新建对话')
+        await team.waitFor()
+        if (!await team.isChecked()) await team.click()
+    }
+    await page.goto(hub.url)
+    await chat()
+    await click('组织管理')
+    const project = await createProjectTeam()
+    const changed = page.waitForResponse(response => response.url().endsWith('/api') &&
+        response.request().postDataJSON().op === 'project.organization')
+    await page.getByRole('checkbox', { name: /智能派工试点/ }).click()
+    assert.equal((await changed).status(), 200)
+    await switchTo('会话')
+    await page.getByRole('combobox', { name: '项目', exact: true }).selectOption({label:project})
+    await target.fill('只需开发战斗回放功能')
+    await click('生成开工方案')
+    await click('批准并开工')
+    await click('通过并继续')
+    await click('验收通过')
+    await click('存为工作流')
+    await page.getByLabel('工作流名称').fill('回放开发')
+    await page.getByLabel('匹配词').fill('战斗回放、录像')
+    await page.getByLabel('D1 模块名称').fill('回放模块')
+    await page.getByLabel('D1 岗位经验（可选）').fill('先核对帧号')
+    await click('保存工作流')
+    await page.getByText('已存为工作流 · 回放开发 v1').waitFor()
+    await chat()
+    await target.fill('增加录像导出')
+    await click('匹配工作流 · 回放开发 v1')
+    await page.getByRole('checkbox', { name: /仅向各自岗位附带/ }).check()
+    await click('生成待批方案')
+    await page.getByText('先核对帧号', {exact:true}).waitFor()
+    await page.reload()
+    await click('批准并开工')
+    await click('通过并继续')
+    await click('验收通过')
+    await page.getByText('已验收的交付', {exact:true}).waitFor()
+    const [second, first] = JSON.parse(await readFile(path.join(dataDir, 'projects.json'), 'utf8')).projects[0].tasks
+    assert.notEqual(second.conversationId, first.conversationId)
+    assert.equal(second.workflow.mode, 'reuse')
+    assert.equal(second.observations.some(row => row.phase === 'planning'), false)
+    assert.deepEqual(errors, [])
+})
+
 test('project pilot switch persists and clarification creates an approvable child', { timeout: 40000 }, async t => {
     const { page, hub, dataDir, errors, click, button, createProjectTeam } = await workbench(t)
     await page.goto(hub.url + '/#team')
@@ -855,6 +971,11 @@ test('project pilot switch persists and clarification creates an approvable chil
     assert.equal(child.parentId, parent.id)
     assert.equal(parent.stage, 'withdrawn')
     await click('批准并开工')
+    for (const step of child.steps) {
+        await page.getByLabel(step.id + ' 审阅意见').waitFor()
+        await page.getByText('请核对验收条件：' + step.acceptance, { exact: true }).waitFor()
+        await button('通过并继续').click()
+    }
     await button('验收通过').waitFor()
     assert.deepEqual(errors, [])
 })

@@ -219,6 +219,12 @@ export function Chat({ active, prepare, launch, route, jump, onTask, onRoute, on
     }
 
     async function teamSave(action: string, fields: Record<string, unknown>, recipients?: string[]) {
+        if (action === 'workflow_state') {
+            setError('')
+            try { await mutate(action, fields) }
+            catch (e) { setError(problem(e)) }
+            return
+        }
         if (!chat && (invalid || action !== 'auto' || !beginWrite())) return
         setError('')
         const before = location.hash
@@ -527,7 +533,8 @@ export function Chat({ active, prepare, launch, route, jump, onTask, onRoute, on
                                 if (!path) pin('unselected', '')
                                 prepare(path, id, pin)
                             }}
-                            onPlan={(project, group, text) => teamActions(project, group, undefined, teamSave).onAuto(text)}
+                            onPlan={(project, group, text, workflow) => teamActions(project, group, undefined, teamSave).onAuto(text, workflow)}
+                            onWorkflowState={(project, group, fields) => teamActions(project, group, undefined, teamSave).onWorkflowState(fields)}
                             onSend={text => {
                                 const external = target.engine !== 'offline'
                                 const native = !!target.nativeTeam

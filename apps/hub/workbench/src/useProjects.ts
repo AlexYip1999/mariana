@@ -37,7 +37,8 @@ export function useProjects(refreshAgents: () => Promise<void>) {
             }
             if (action === 'auto' || action === 'propose') {
                 const { projectId, groupId, conversationId, text, memberIds, goals } = input
-                attempt = await submission('task', [action, projectId, groupId, conversationId ?? input.conversationDraft, text, memberIds, goals, input.schemaVersion])
+                attempt = await submission('task', [action, projectId, groupId, conversationId ?? input.conversationDraft, text, memberIds, goals,
+                    input.schemaVersion, ...(input.workflow ? [input.workflow] : [])])
             } else if (decision) {
                 attempt = await submission('task', [action, input])
             }

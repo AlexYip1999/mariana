@@ -9,6 +9,8 @@ import { jsonFile, projectBytes } from './storage.mjs';
 import { restoreProgress } from './progress.mjs';
 import { createArtifactStore } from './artifacts.mjs';
 import { readDelivery } from './delivery.mjs';
+import { available, canLearn, changeWorkflow, saveWorkflow } from './workflows.mjs';
+import { createRoleSessions } from './role-sessions.mjs';
 import {
     archive, beginDecision, beginSubmission, closed, leaveGroup, readArchive, validateArchives, verifySubmissions, verifyVersions,
 } from './project-history.mjs';
@@ -215,6 +217,24 @@ function restore(data, profiles) {
         const members = validateList(project.members, limits.members);
         const groups = validateList(project.groups, limits.groups);
         validateList(project.tasks, Infinity);
+        if (project.workflows !== undefined) {
+            validateList(project.workflows, 64);
+            for (const flow of project.workflows) {
+                check(groups.has(flow.groupId) && typeof flow.active === 'boolean' && Array.isArray(flow.tags) &&
+                    flow.tags.length <= 8 && Number.isInteger(flow.version) && flow.version > 0);
+                text(flow.name, '工作流名称', 96);
+                for (const tag of flow.tags) text(tag, '匹配词', 64);
+                check(Array.isArray(flow.steps) && flow.steps.length > 0 && flow.steps.length <= limits.steps);
+                flow.steps.forEach((step, index) => {
+                    check(step.id === 'D' + (index + 1) && Array.isArray(step.after) && step.after.every(id =>
+                        flow.steps.slice(0, index).some(prior => prior.id === id)));
+                    text(step.module, '模块名称', 96);
+                    text(step.goal, '通用分工', 1024);
+                    text(step.acceptance, '验收要求', 1024);
+                    text(step.lesson, '岗位经验', 1024, true);
+                });
+            }
+        }
         // Repair only versions written by the first partial-rework build.
         // Keep strict validation for unrelated damage and broken links.
         const byId = new Map(project.tasks.map(t => [t.id, t]));
@@ -300,7 +320,6 @@ function restore(data, profiles) {
 }
 
 // All operations, including ticks, run inside the Hub service's ordered queue.
-// A native session lives for one approved task, independent of the saved roster.
 export function createProjects({ dataDir, host, capabilities, resources, hasConversation, profiles, progress, verifiers }) {
     const file = jsonFile(dataDir, 'projects.json');
     const recovery = jsonFile(dataDir, 'project-recovery.json');
@@ -310,7 +329,8 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
     let retry;
     const runs = new Map();
     const store = createArtifactStore({ dataDir });
-    const dispatch = createDispatch({ host, capabilities, runs, save, resources, profiles, progress, store, verifiers });
+    const roleSessions = createRoleSessions({host, capabilities});
+    const dispatch = createDispatch({ host, capabilities, runs, save, resources, profiles, progress, store, verifiers, roleSessions });
     let sweepAt = 0;
     let storageError;
 
@@ -449,6 +469,7 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
             if (task.conversationId === id) delete task.conversationId;
         }
         await save(next);
+        await roleSessions.clear(id);
         return () => save(previous);
     }
 
@@ -613,6 +634,27 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
 
         const project = find(next, input.projectId);
         const selected = { projectId: project.id };
+        if (op === 'project.role_clear') {
+            check(input.confirm === true && typeof input.conversationId === 'string' &&
+                project.tasks.some(task => task.conversationId === input.conversationId), '请确认清理当前项目会话的岗位记忆。');
+            await roleSessions.clear(input.conversationId,project.id);
+            return { projects, ...selected };
+        }
+        if (op === 'project.workflow_save') {
+            const task = find(project.tasks, input.taskId);
+            check(input.groupId === task.groupId && (input.conversationId === undefined ||
+                input.conversationId === task.conversationId), '任务与会话或工作组不匹配。');
+            check(canLearn(task), '只能从已验收的标准 V2 工单保存工作流。');
+            await dispatch.validateResults(project, task);
+            const workflowId = saveWorkflow(project, task, input, text);
+            await save(next);
+            return { projects, ...selected, groupId: task.groupId, taskId: task.id, workflowId };
+        }
+        if (op === 'project.workflow_state') {
+            changeWorkflow(project, input);
+            await save(next);
+            return { projects, ...selected };
+        }
         if (op === 'project.archive' || op === 'project.archiveTasks') {
             check(input.confirm === true, '请先确认归档。');
             const entire = op === 'project.archive';
@@ -736,19 +778,28 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
         return { projects, ...selected };
     }
     async function snapshot(input) {
-        const result = await handle(input);
+        let result;
+        try { result = await handle(input); }
+        finally { await roleSessions.reconcile(projects); }
         if (result?.projects && archives.length) result.archives = archives;
         if (!result?.projects) return result;
         if (storageError) result.saveError ??= storageError;
         result.projects = result.projects.map(({ submissions, ...project }) => ({
             ...project,
+            ...(project.workflows && { workflows: project.workflows.map(flow =>
+                ({ ...flow, stale: !available(project, flow) })) }),
             groups: project.groups.map(group => {
                 const lead = project.members.find(m => m.id === group.leadId);
                 if (!lead || lead.engine === 'offline') return group;
                 return { ...group, plannerRevision: plannerRevision(project, group, lead) };
             }),
             tasks: project.tasks.map(({ decisions, ...task }) => {
+                if (project.intelligent && canLearn(task) &&
+                    !project.workflows?.some(flow => flow.sourceTaskId === task.id)) task.canLearn = true;
                 if (staleProposal(project, task)) return { ...task, stale: true };
+                const offer = roleSessions.offer(project,task);
+                if (offer) task.roleOffer = offer;
+                if (roleSessions.visible(project,task)) task.hasRoleMemory = true;
                 const run = runs.get(task.id);
                 if (!run || !progress) return task;
                 return { ...task, steps: progress.view(run.id ?? run, task.steps) };

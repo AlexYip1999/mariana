@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createArtifactStore } from '../artifacts.mjs';
 import { createVerifierRegistry } from '../verifiers.mjs';
+import { stampVerification, validProof, verifyDelivery } from '../delivery.mjs';
 import {
     assignNodeIds,
     computeReworkScope,
@@ -58,6 +59,7 @@ test('schemaVersion 2 validates strategy, clarification, field handoff exports a
         ],
     }), roster, verifiers);
     assert.equal(plan.steps.length, 3);
+    assert.deepEqual(plan.steps.map(step => Boolean(step.humanGate)), [true, true, false]);
     assert.ok(plan.sharedContract.digest);
 
     // Same version but changed content changes digest.
@@ -89,6 +91,21 @@ test('schemaVersion 2 validates strategy, clarification, field handoff exports a
     // Field filtering strips unauthorized fields at handoff.
     const filtered = filterHandoffPayload(JSON.stringify({ amount: 120, currency: 'CNY', secret: 'NO' }), ['amount', 'currency']);
     assert.deepEqual(filtered, { amount: 120, currency: 'CNY' });
+});
+
+test('V2 does not turn text or structural receipts into business proof, including old snapshots', async () => {
+    const registry = createVerifierRegistry().forProject('demo');
+    for (const verifier of [undefined, { id: 'schema-fields', version: '1' }]) {
+        const step = { id: 'D1', nodeId: 'node1', attemptId: 'attempt1', configDigest: 'config1',
+            goal: '计算 2+2', acceptance: '结果必须等于 4', after: [], verifier, result: '{"answer":5}' };
+        const task = { schemaVersion: 2, rootTaskId: 'root1', planId: 'plan1', steps: [step] };
+        await verifyDelivery(registry, null, {}, task, step, step.result);
+        assert.equal(step.status, 'waiting_review');
+        assert.equal(step.verification.status, 'waiting');
+        assert.equal(validProof(task, step, step.result), false);
+        stampVerification(task, step, { status: 'passed', verifierId: verifier?.id ?? 'text', verifierVersion: '1' }, step.result);
+        assert.equal(validProof(task, step, step.result), false);
+    }
 });
 
 test('partial rework computes transitive downstream impact and reuses unaffected verified branches', () => {

@@ -8,6 +8,7 @@ export type Capabilities = {
     plannerAdapter?: { version: number; schemaVersions?: number[] }
     artifactChannel?: { version: number; maxArtifactBytes?: number }
     verifiedBatch?: { version: number }
+    roleSessions?: { version: number; limit: number }
     segmentedBatch?: { version: number }
 }
 export const chatScope = (id: string) => 'chat/' + id + '/agent'
@@ -77,7 +78,23 @@ export type Verification = {
     summary?: string
     verifiedAt?: string
 }
+export type Workflow = {
+    id: string; name: string; groupId: string; version: number; sourceTaskId: string
+    active: boolean; stale: boolean; tags: string[]; parents: string[]
+    steps: { id: string; memberId: string; name: string; module: string; goal: string
+        acceptance: string; lesson: string; after: string[] }[]
+}
+export type WorkflowChoice = {
+    mode: 'reuse' | 'derive' | 'compose'; id?: string; includeLessons: boolean; goals?: string[]
+    nodes?: { workflowId: string; stepId: string; after: string[]; goal: string }[]
+}
 export type Task = {
+    roleOffer?: { pin: string; sources: {
+        id: string; name: string; taskId: string; stepId: string; turns: number; bytes: number; sleeping: boolean
+    }[] }
+    hasRoleMemory?: boolean
+    canLearn?: boolean
+    workflow?: { mode: WorkflowChoice['mode']; sources: Pick<Workflow, 'id' | 'name' | 'version'>[] }
     conversationId?: string
     id: string
     rootTaskId?: string
@@ -108,6 +125,9 @@ export type Task = {
     reviewNote?: string
     stage: 'planning' | 'contract_ready' | 'verification_error' | 'clarification_required' | 'review' | 'waiting_human_review' | 'pending' | 'running' | 'done' | 'withdrawn' | 'failed' | 'rejected'
     steps: (SubtaskProgress & {
+        module?: string
+        roleRun?: { mode: 'fresh' | 'continue' | 'checkpoint'; turns: number }
+        lesson?: string
         goal?: string
         id?: string
         nodeId?: string
@@ -141,7 +161,7 @@ export type Task = {
     result: string
     error?: string
 }
-export type Project = { intelligent?: boolean; id: string; name: string; groups: Group[]; members: Member[]; tasks: Task[] }
+export type Project = { intelligent?: boolean; workflows?: Workflow[]; id: string; name: string; groups: Group[]; members: Member[]; tasks: Task[] }
 export type TeamEntry = { project: Project; task: Task }
 export type Archive = {
     id: string; name: string; projectId: string; at: string; kind: 'project' | 'tasks'; count: number

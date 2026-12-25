@@ -6,7 +6,7 @@ import { delegationNotice } from './NativeDelegation'
 import { Flow, TaskPlan } from './Conversation'
 import { TaskActivity } from './ActivityFeed'
 import { MessageBody } from './MessageBody'
-import { engines, stages, type Capabilities, type Group, type Project, type Task } from './model'
+import { engines, stages, type Capabilities, type Group, type Project, type Task, type WorkflowChoice } from './model'
 import './TeamTurn.css'
 
 type Save = (action: string, input: Record<string, unknown>, recipients?: string[]) => void
@@ -59,7 +59,7 @@ export function teamActions(project: Project, group: Group, task: Task | undefin
             plannerRevision: group.plannerRevision },
             external ? [resourceKey(lead.id)] : [])
     }
-    function onApprove() {
+    function approve(roleSessionPin?: string) {
         if (!task) return
         const external = task.steps.filter(s => s.status === 'pending' && !s.reused && s.engine !== 'offline')
         const targets = [...new Set(external.map(s => engines[s.engine]))]
@@ -67,12 +67,15 @@ export function teamActions(project: Project, group: Group, task: Task | undefin
         const configured = external.filter(s => !s.nativeTeam)
         if (targets.length && !window.confirm('将向 ' + targets.join('、') +
             ' 发送任务、对应岗位职责、分工、验收条件及依赖的交付内容，可能产生模型费用。' +
+            (roleSessionPin ? '本次启用岗位会话复用，整理时可能重新提交本岗最近验收的完整交付。'
+                : task.roleOffer ? '本次独立执行，不保留相关岗位的临时记忆。' : '') +
             (task.reworkScope ? '仅向返工目标发送其旧稿和本次意见。' : '') +
             (task.sharedContract ? '同时发送已列出的公共契约。' : '') +
             delegationNotice(native, models) + subteamNotice(configured) + '确认批准并开工？')) return
         const rules = confirmRules()
         if (!rules) return
         save('approve', { ...scope, ...rules, taskId: task.id, revision: task.revision, confirm: targets.length > 0,
+            ...(roleSessionPin && { roleSessionPin }),
             ...(configured.some(hasAutonomy) && { confirmAutonomous: true }),
             ...(configured.some(s => s.delegation) && { confirmDelegation: true }),
             ...(native.length > 0 && { confirmNativeTeam: true }) },
@@ -109,12 +112,21 @@ export function teamActions(project: Project, group: Group, task: Task | undefin
         save('rework_partial', { ...scope, taskId: task.id, revision: task.revision, targetIds, feedback })
     }
     return {
-        onApprove, onCancel, onNodeReview, onReworkPartial,
+        onApprove: () => approve(), onSessionApprove: (pin: string) => approve(pin), onCancel, onNodeReview, onReworkPartial,
+        onClearRoles: () => {
+            if (task?.conversationId && window.confirm('清理本项目在这个主会话的所有岗位上下文？不删除任务、工作流和已保存的经验，也不会取消正在执行的任务。')) {
+                save('role_clear', { ...scope, conversationId: task.conversationId, confirm: true })
+            }
+        },
         onContinue: () => plan('continue', ''),
         onRecheck: (id: string) => onNodeReview(id, 'accept', '', true),
         onRollback: (id: string, sourceTaskId: string) => task && save('rollback',
             { ...scope, taskId: task.id, revision: task.revision, targetIds: [id], sourceTaskId }),
-        onAuto: (text: string) => plan('auto', text),
+        onAuto: (text: string, workflow?: WorkflowChoice) => workflow
+            ? save('auto', { ...scope, text, workflow, schemaVersion: 2 }) : plan('auto', text),
+        onSaveWorkflow: (fields: Record<string, unknown>) => task && save('workflow_save',
+            { ...scope, ...fields, taskId: task.id, revision: task.revision, confirm: true }),
+        onWorkflowState: (fields: Record<string, unknown>) => save('workflow_state', { ...scope, ...fields, confirm: true }),
         onRevise: (feedback: string) => plan('revise', feedback),
         onReview: (decision: 'accept' | 'rework', feedback: string) => decision === 'rework' ? plan('review', feedback)
             : save('review', { ...scope, taskId: task?.id, revision: task?.revision, decision, feedback }),

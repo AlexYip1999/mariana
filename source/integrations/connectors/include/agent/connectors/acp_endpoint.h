@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -23,7 +24,6 @@ enum class AcpEngine
 using NativeProgress =
     std::function<void(const std::string&, const std::string&, const std::string&, const std::string&)>;
 
-// 路径只能由可信宿主指定。每个任务创建独立的 ACP 会话，不继承前一工单的上下文。
 struct AcpConfig
 {
     AcpEngine engine;
@@ -34,6 +34,7 @@ struct AcpConfig
     bool native_team = false;
     std::string model = {};
     NativeProgress progress = {};
+    std::shared_ptr<std::atomic<bool>> session_pressure;
 };
 
 std::unique_ptr<orchestration::AgentEndpoint> MakeAcpEndpoint(AcpConfig config);

@@ -224,26 +224,42 @@ bool ReadOutput(HANDLE pipe, const ProcessRequest& request, std::string& output,
     return count != 0;
 }
 
-} // namespace
-
-ProcessResult RunProcess(const ProcessRequest& request)
+class PipeProcess final : public ProcessChannel
 {
-    CheckDeadline(request);
-    auto line = CommandLine(request);
-    Handle job(CreateJobObjectW(nullptr, nullptr));
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+  public:
+    explicit PipeProcess(const ProcessRequest& request)
+        : m_job(CreateJobObjectW(nullptr, nullptr))
     {
-        Fail("create job");
+        CheckDeadline(request);
+        auto line = CommandLine(request);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!m_job || !SetInformationJobObject(m_job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+        {
+            Fail("create job");
+        }
+        m_process = Launch(request, line, m_job.get(), m_input.child.get(), m_output.child.get());
+        m_input.child.reset();
+        m_output.child.reset();
     }
 
-    Pipe input(true);
-    Pipe output(false);
-    auto process = Launch(request, line, job.get(), input.child.get(), output.child.get());
-    input.child.reset();
-    output.child.reset();
+    ProcessResult Exchange(const ProcessRequest& request) override
+    {
+        return Transfer(request, true);
+    }
 
+    ProcessResult Transfer(const ProcessRequest& request, bool persistent);
+
+  private:
+    Handle m_job;
+    Pipe m_input{true};
+    Pipe m_output{false};
+    Handle m_process;
+};
+
+ProcessResult PipeProcess::Transfer(const ProcessRequest& request, bool persistent)
+{
+    CheckDeadline(request);
     std::string_view remaining(request.input);
     std::string response;
     std::size_t start = 0;
@@ -254,18 +270,32 @@ ProcessResult RunProcess(const ProcessRequest& request)
         if (!remaining.empty())
         {
             const auto count = static_cast<DWORD>(std::min<std::size_t>(remaining.size(), Chunk));
-            if (!WriteFile(input.parent.get(), remaining.data(), count, &written, nullptr))
+            if (!WriteFile(m_input.parent.get(), remaining.data(), count, &written, nullptr))
             {
                 Fail("write input");
             }
             remaining.remove_prefix(written);
         }
-        if (remaining.empty())
+        if (!persistent && remaining.empty())
         {
-            input.parent.reset();
+            m_input.parent.reset();
         }
-        const bool read = ReadOutput(output.parent.get(), request, response, start);
-        const DWORD status = WaitForSingleObject(process.get(), read || written ? 0 : 10);
+        const auto previous = response.size();
+        const bool read = ReadOutput(m_output.parent.get(), request, response, start);
+        if (persistent && read)
+        {
+            const auto newline = response.find('\n', previous);
+            if (newline != std::string::npos)
+            {
+                if (!remaining.empty() || newline + 1 != response.size())
+                {
+                    throw std::runtime_error("invalid persistent agent response");
+                }
+                CheckDeadline(request);
+                return {0, std::move(response)};
+            }
+        }
+        const DWORD status = WaitForSingleObject(m_process.get(), read || written ? 0 : 10);
         if (status == WAIT_OBJECT_0)
         {
             break;
@@ -277,22 +307,34 @@ ProcessResult RunProcess(const ProcessRequest& request)
     }
 
     // 主进程已退出。结束仍持有管道句柄的后代，只读取已经写入的尾部输出。
-    job.reset();
+    m_job.reset();
     if (!remaining.empty())
     {
         throw std::runtime_error("agent process exited before accepting input");
     }
-    while (ReadOutput(output.parent.get(), request, response, start))
+    while (ReadOutput(m_output.parent.get(), request, response, start))
     {
         CheckDeadline(request);
     }
     CheckDeadline(request);
     DWORD code = 0;
-    if (!GetExitCodeProcess(process.get(), &code))
+    if (!GetExitCodeProcess(m_process.get(), &code))
     {
         Fail("get exit code");
     }
     return {static_cast<int>(code), std::move(response)};
+}
+
+} // namespace
+
+ProcessResult RunProcess(const ProcessRequest& request)
+{
+    return PipeProcess(request).Transfer(request, false);
+}
+
+std::unique_ptr<ProcessChannel> OpenChannel(const ProcessRequest& request)
+{
+    return std::make_unique<PipeProcess>(request);
 }
 
 } // namespace agent::connectors::detail

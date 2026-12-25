@@ -230,7 +230,7 @@ function copyOrders(prior, roster) {
     })), roster);
 }
 
-export function planLocal({ text, roster, leadId, feedback, prior }) {
+export function planLocal({ text, roster, leadId, feedback, prior, schemaVersion = 1 }) {
     check(roster.length, '当前组织没有可执行岗位，请先添加成员。');
     const objective = required(text, 8192, '任务');
     const actions = copyOrders(prior, roster);
@@ -316,6 +316,23 @@ export function planLocal({ text, roster, leadId, feedback, prior }) {
             step.acceptance = required(previous.acceptance, 4096, step.id + ' 的验收条件和反馈');
         }
     }
+    return schemaVersion === 2 ? declareHandoffs(steps) : steps;
+}
+
+export function declareHandoffs(steps) {
+    const byId = new Map(steps.map(step => [step.id, step]));
+    for (const step of steps) {
+        step.humanGate = true;
+        if (!step.after.length) continue;
+        step.inputs = step.after.map(from => {
+            const source = byId.get(from);
+            const schema = 'public-handoff@1';
+            const fields = ['public' + from];
+            source.deliverable ??= { kind: 'data', schema, fields };
+            (source.exports ??= []).push({ to: step.id, fields });
+            return { from, schema, fields };
+        });
+    }
     return steps;
 }
 
@@ -360,7 +377,7 @@ export function makePrompt({ text, roster, leadId, feedback, prior, contract, ad
         formatLine,
         schemaVersion === 2
             ? '工单 1 至 8 张。每张需 id、groupId、memberId、goal、acceptance、reason、after。单岗可完成时优先 single_owner。契约未定时 contract_first 只派起草。parallel_contract 必须基于已确认的公共契约。只在真实依赖时使用 staged_dag。' +
-                '可声明 deliverable:{kind:"data",schema:"sales@1",fields:["amount"]}、exports:[{to:"D2",fields:["amount"]}]、inputs:[{from:"D1",schema:"sales@1",fields:["amount"]}]、verifier:{id:"human"或"schema-fields"或"monthly-report-consistency",version:"1"}。after 仅表示顺序，数据交接必须同时声明交付、授权和接收字段。需要人工核对时用 human。'
+                '可声明 deliverable:{kind:"data",schema:"sales@1",fields:["amount"]}、exports:[{to:"D2",fields:["amount"]}]、inputs:[{from:"D1",schema:"sales@1",fields:["amount"]}]、verifier:{id:"human"或"schema-fields"或"monthly-report-consistency",version:"1"}。有 after 必须声明 inputs，纯顺序依赖明确填 []。数据交接必须同时声明交付、授权和接收字段。未指定业务规则或仅检查格式时需人工验收。'
             : '工单 1 至 8 张。每张必须且只能有 id、groupId、memberId、goal、acceptance、reason、after。',
         'id 依次为 D1、D2 等。groupId 和 memberId 必须原样取自同一席位。可重复选同一人。只分派实际需要的岗位。',
         'goal 为本单具体交付目标，acceptance 为可观察的验收标准，各最多 1024 UTF-8 字节。reason 说明选人依据，最多 512 字节。三项均非空字符串。',

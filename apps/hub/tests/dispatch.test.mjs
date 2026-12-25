@@ -328,6 +328,36 @@ test('legacy 0.1.3 pending proposal remains approvable until its assignment chan
     assert.equal(calls.filter(c => c.op === 'batch.start').length, 1);
 });
 
+test('local V2 fan-in delivers both approved public fields and preserves their reviews across restart', async t => {
+    const { api, current, completed, restart } = await workspace(t);
+    await api('organization', { enabled: true });
+    const { taskId } = await api('auto', { text: '并行开发战斗回放功能和撰写回放说明，然后测试战斗回放' });
+    const plan = await current(taskId);
+    assert.deepEqual(plan.steps[2].inputs, ['D1','D2'].map(from =>
+        ({ from, schema: 'public-handoff@1', fields: ['public' + from] })));
+    for (const source of plan.steps.slice(0, 2)) {
+        assert.deepEqual(source.exports, [{ to: 'D3', fields: ['public' + source.id] }]);
+    }
+    const revision = plan.revision;
+    await api('approve', { taskId, revision });
+    for (const stepId of ['D1','D2','D3']) {
+        const task = await completed(taskId);
+        assert.equal(task.stage, 'waiting_human_review', task.error);
+        const step = task.steps.find(row => row.id === stepId);
+        assert.equal(step.verification.status, 'waiting');
+        if (stepId === 'D3') assert.match(step.result, /已接收 D1 D2/);
+        else assert.equal(task.steps[2].status, 'pending');
+        await api('node_review', { taskId, revision, stepId, decision: 'accept', attemptId: step.attemptId });
+        if (stepId === 'D1') await restart();
+    }
+    const result = await completed(taskId);
+    assert.equal(result.stage, 'review');
+    assert.ok(result.steps.every(step => step.verification.reviewer === 'local-user'));
+    assert.equal(result.observations.filter(item => item.phase === 'execution').length, 3);
+    await api('review', { taskId, decision: 'accept' });
+    assert.equal((await current(taskId)).stage, 'done');
+});
+
 test('pilot defaults off and explicit exclusions remove writing assignments', async t => {
     const { api, current, groups } = await workspace(t);
     const text = '只修复按钮问题，不需要撰写文案';

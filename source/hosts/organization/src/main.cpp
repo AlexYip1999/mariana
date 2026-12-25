@@ -52,6 +52,10 @@ class Host
             capabilities["autonomous"] = true;
             capabilities["plannerAdapter"] = {{"version", 1}, {"schemaVersions", Json::array({1, 2})}};
             capabilities["verifiedBatch"] = {{"version", 1}};
+            if (Session::HasAcp())
+            {
+                capabilities["roleSessions"] = {{"version", 1}, {"limit", 8}};
+            }
             capabilities["artifactChannel"] = {{"version", 1}, {"maxArtifactBytes", 1048576}, {"chunkBytes", 16384}};
             capabilities["segmentedBatch"] = {{"version", 1}};
             if (m_progress)
@@ -61,6 +65,10 @@ class Host
                 capabilities["nativeProgress"] = Session::HasAcp();
             }
             return capabilities;
+        }
+        if (op == "role.release" || op == "role.status")
+        {
+            return Batch::SessionControl(*m_roles, request);
         }
         if (op == "plan")
         {
@@ -142,7 +150,7 @@ class Host
         if (op == "batch.start")
         {
             CheckCapacity(id);
-            auto batch = std::make_unique<Batch>(request, Batch::Factory{}, Observer(id));
+            auto batch = std::make_unique<Batch>(request, Batch::Factory{}, Observer(id), m_roles);
             return m_batches.emplace(id, std::move(batch)).first->second->Snapshot();
         }
         const auto it = m_batches.find(id);
@@ -171,6 +179,7 @@ class Host
     }
 
     const bool m_progress;
+    std::shared_ptr<Batch::Sessions> m_roles = Batch::CreateSessions();
     std::map<std::string, std::unique_ptr<Session>> m_teams;
     std::map<std::string, std::unique_ptr<Batch>> m_batches;
 };

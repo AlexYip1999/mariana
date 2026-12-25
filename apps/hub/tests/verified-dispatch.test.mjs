@@ -62,10 +62,19 @@ async function setup(t, text) {
         await run({ op: 'project.approve', taskId: task.id, confirm: true, revision: task.revision, requestId: randomUUID() });
         return poll();
     };
+    const acceptNode = async (task, stepId) => {
+        assert.equal(task.stage, 'waiting_human_review', task.error);
+        const step = task.steps.find(item => item.id === stepId);
+        assert.equal(step.status, 'waiting_review');
+        assert.equal(step.verification.status, 'waiting');
+        await run({ op: 'project.node_review', taskId: task.id, stepId, decision: 'accept', confirm: true,
+            attemptId: step.attemptId, revision: task.revision, requestId: randomUUID() });
+        return poll();
+    };
     const workers = async () => (await readFile(path.join(root, 'calls.ndjson'), 'utf8')).trim()
         .split(/\r?\n/).map(line => JSON.parse(line)).filter(r => r.req.action !== 'plan');
     await run(input);
-    return { run, input, capabilities, dataDir, consent, poll, approve, workers, host, root, plan: await poll(),
+    return { run, input, capabilities, dataDir, consent, poll, approve, acceptNode, workers, host, root, plan: await poll(),
         reopen: () => { api = open(); return poll(); } };
 }
 
@@ -74,7 +83,7 @@ test('program verifiers require project permission, explicit consent and a succe
     const denied = await setup(t, 'program-denied');
     assert.equal(denied.plan.stage, 'failed');
     assert.equal((await denied.workers()).length, 0);
-    const { plan, run, approve, workers, poll, reopen, dataDir } = await setup(t, 'program');
+    const { plan, run, approve, workers, poll, reopen, dataDir, acceptNode } = await setup(t, 'program');
     assert.ok(plan.steps[0].verifier.hash);
     await assert.rejects(approve(plan), /隔离验收器/);
     assert.equal((await workers()).length, 0);
@@ -94,26 +103,83 @@ test('program verifiers require project permission, explicit consent and a succe
     const retry = { ...scope, op: 'project.recheck', stepId: first.id, attemptId: first.attemptId, requestId: randomUUID() };
     await run(retry);
     assert.equal((await run(retry)).replayed, true);
-    const result = await poll();
+    const result = await acceptNode(await poll(), 'D2');
     assert.equal(result.stage, 'review', result.error);
     assert.equal(result.steps[0].attemptId, first.attemptId);
     assert.deepEqual((await workers()).map(c => c.req.order), ['D1','D2']);
 });
 
-for (const scenario of ['verify', 'inconsistent', 'fields']) {
+test('workflow bypasses the external planner but not worker consent, manual review or lesson opt-in', options, async t => {
+    const { plan, run, approve, acceptNode, poll, workers, root } = await setup(t, 'workflow-seed');
+    await run({ op: 'project.organization', enabled: true });
+    const first = await acceptNode(await approve(plan), 'D1');
+    await run({ op: 'project.review', taskId: first.id, decision: 'accept' });
+    const { workflowId } = await run({ op: 'project.workflow_save', taskId: first.id, revision: first.revision,
+        confirm: true, currentId: null, name: '月报', tags: ['报表'], modules: [{
+            id: 'D1', module: '收入', goal: '核对本期收入', acceptance: '提供本期总额', lesson: 'THIS_ROLE_ONLY',
+        }] });
+    for (const includeLessons of [false, true]) {
+        await run({ op: 'project.auto', requestId: randomUUID(), text: '复核月报', schemaVersion: 2,
+            workflow: { id: workflowId, mode: 'reuse', includeLessons } });
+        const next = await poll();
+        assert.equal(next.stage, 'pending');
+        assert.deepEqual(next.observations, []);
+        await assert.rejects(run({ op: 'project.approve', taskId: next.id, revision: next.revision }), /确认/);
+        const waiting = await approve(next);
+        assert.equal(waiting.stage, 'waiting_human_review');
+        const last = (await workers()).at(-1);
+        assert.equal(last.prompt.includes('THIS_ROLE_ONLY'), includeLessons);
+        assert.doesNotMatch(last.prompt, /workflow-seed|SYNTHETIC_ONLY/);
+        await acceptNode(waiting, 'D1');
+        await run({ op: 'project.review', taskId: next.id, decision: 'accept' });
+    }
+    const calls = (await readFile(path.join(root, 'calls.ndjson'), 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line));
+    assert.equal(calls.filter(call => call.req.action === 'plan').length, 1);
+    assert.equal((await workers()).length, 3);
+});
+
+test('V2 requires explicit inputs or an intentional ordering-only dependency', options, async t => {
+    const { plan, workers } = await setup(t, 'missing-inputs');
+    assert.equal(plan.stage, 'failed');
+    assert.match(plan.error, /交接声明/);
+    assert.equal((await workers()).length, 0);
+});
+
+test('unverified text cannot unlock downstream work, final acceptance or reuse', options, async t => {
+    const { plan, approve, workers, run, reopen } = await setup(t, 'wrong-text');
+    assert.equal(plan.steps[0].humanGate, true);
+    const task = await approve(plan);
+    const first = (await reopen()).steps[0];
+    assert.equal(first.result, '2+2=5');
+    assert.equal(first.verification.status, 'waiting');
+    assert.equal(task.stage, 'waiting_human_review');
+    await assert.rejects(run({ op: 'project.review', taskId: task.id, decision: 'accept' }));
+    await run({ op: 'project.node_review', taskId: task.id, stepId: first.id, decision: 'reject',
+        feedback: '结果应为 4', attemptId: first.attemptId, revision: task.revision });
+    await run({ op: 'project.rework_partial', taskId: task.id, targetIds: ['D2'], feedback: '复核依赖' });
+    assert.deepEqual((await reopen()).reworkScope, { reusedIds: [], rerunIds: ['D1', 'D2'] });
+    assert.deepEqual((await workers()).map(call => call.req.order), ['D1']);
+});
+
+for (const scenario of ['verify', 'inconsistent', 'consistent', 'fields']) {
     test('real verified dependency flow · ' + scenario, options, async t => {
-        const { plan, approve, workers, run, reopen } = await setup(t, scenario);
-        const task = await approve(plan);
+        const { plan, approve, workers, run, reopen, acceptNode } = await setup(t, scenario);
+        let task = await approve(plan);
+        assert.equal((await workers()).length, 1);
+        if (scenario !== 'verify') task = await acceptNode(task, 'D1');
         const calls = await workers();
         assert.deepEqual(calls.map(c => c.req.order), scenario === 'verify' ? ['D1'] : ['D1','D2'], task.error);
         if (calls.length > 1) {
             assert.deepEqual(JSON.parse(calls[1].req.evidence.D1), { amount: 120 });
             assert.doesNotMatch(calls[1].prompt, /SYNTHETIC_ONLY|internalNote/);
         }
-        if (scenario === 'fields') {
+        if (scenario === 'fields' || scenario === 'consistent') {
+            if (scenario === 'fields') task = await acceptNode(task, 'D2');
+            else assert.equal(task.steps[1].verification.verifierId, 'monthly-report-consistency');
             assert.equal(task.stage, 'review', task.error);
             assert.equal(new Set(task.history.map(e => e.segment)).size, 2);
-            assert.deepEqual(task.history.filter(e => e.status === 'succeeded').map(e => e.id), ['D1','D2']);
+            assert.deepEqual(task.history.filter(event => ['succeeded','waiting_review'].includes(event.status))
+                .map(event => event.id), ['D1','D2']);
             assert.equal(task.observations.length, 3);
             assert.equal(new Set(task.observations.map(o => o.attemptId)).size, 3);
             assert.ok(task.observations.every(o => o.usage === null && o.usageSource === 'unknown' && o.status !== 'running'));
@@ -127,7 +193,7 @@ for (const scenario of ['verify', 'inconsistent', 'fields']) {
 }
 
 test('manual gate survives restart, consumes only one approval and resumes once', options, async t => {
-    const { plan, approve, workers, run, reopen, poll } = await setup(t, 'human');
+    const { plan, approve, workers, run, reopen, poll, acceptNode } = await setup(t, 'human');
     const task = await approve(plan);
     assert.equal(task.stage, 'waiting_human_review', task.error);
     assert.equal((await workers()).length, 1);
@@ -139,7 +205,7 @@ test('manual gate survives restart, consumes only one approval and resumes once'
     await run(review);
     assert.equal((await run(review)).replayed, true);
     await assert.rejects(run({ ...review, requestId: randomUUID() }));
-    const result = await poll();
+    const result = await acceptNode(await poll(), 'D2');
     assert.equal(result.stage, 'review', result.error);
     assert.deepEqual((await workers()).map(c => c.req.order), ['D1','D2']);
     assert.equal((await reopen()).steps[0].verification.verifierId, 'human');
@@ -198,20 +264,21 @@ test('human rejection allows partial rework with the feedback and no downstream 
 });
 
 test('rollback invalidates downstream, root rework limit and confirmation ids survive restarts', options, async t => {
-    const { plan, run, approve, workers, poll, reopen } = await setup(t, 'fields');
-    const original = await approve(plan);
+    const { plan, run, approve, workers, poll, reopen, acceptNode } = await setup(t, 'fields');
+    const complete = async task => acceptNode(await acceptNode(await approve(task), 'D1'), 'D2');
+    const original = await complete(plan);
     const rework = task => run({ op: 'project.rework_partial', taskId: task.id,
         requestId: randomUUID(), targetIds: ['D1'], feedback: '调整金额' });
     await rework(original);
-    const child = await approve(await poll());
+    const child = await complete(await poll());
     await run({ op: 'project.rollback', taskId: child.id, targetIds: ['D1'], sourceTaskId: original.id });
     const rollback = await reopen();
     assert.deepEqual(rollback.reworkScope, { reusedIds: ['D1'], rerunIds: ['D2'] });
-    const result = await approve(rollback);
+    const result = await acceptNode(await approve(rollback), 'D2');
     assert.equal(result.stage, 'review', result.error);
     assert.deepEqual((await workers()).map(c => c.req.order), ['D1','D2','D1','D2','D2']);
     await rework(result);
-    const final = await approve(await poll());
+    const final = await complete(await poll());
     assert.equal((await reopen()).stage, 'review');
     await assert.rejects(rework(final), /两轮/);
     assert.equal((await workers()).length, 7);
@@ -234,7 +301,7 @@ test('an unavailable artifact store can be repaired without another execution', 
     assert.equal((await workers()).length, 1);
     await writeFile(index, initial);
     const delivered = await poll();
-    assert.equal(delivered.stage, 'review', delivered.error);
+    assert.equal(delivered.stage, 'waiting_human_review', delivered.error);
     assert.equal(delivered.steps[0].attemptId, paused.steps[0].attemptId);
     assert.equal((await workers()).length, 1);
 });
@@ -262,8 +329,8 @@ test('clarification can be withdrawn or answered and reloaded without breaking v
 });
 
 test('contract drafting and downstream execution require separate approvals', options, async t => {
-    const { plan, approve, run, reopen, poll, workers, consent } = await setup(t, 'contract');
-    const draft = await approve(plan);
+    const { plan, approve, run, reopen, poll, workers, consent, acceptNode } = await setup(t, 'contract');
+    const draft = await acceptNode(await approve(plan), 'D1');
     await run({ op: 'project.review', taskId: draft.id, decision: 'accept' });
     const frozen = await reopen();
     assert.equal(frozen.stage, 'contract_ready');
@@ -273,7 +340,8 @@ test('contract drafting and downstream execution require separate approvals', op
     const pending = await poll();
     assert.equal(pending.stage, 'pending', pending.error);
     assert.equal((await workers()).length, 1);
-    assert.equal((await approve(pending)).stage, 'review');
+    const partial = await acceptNode(await approve(pending), 'D1');
+    assert.equal((await acceptNode(partial, 'D2')).stage, 'review');
     const calls = await workers();
     assert.equal(calls.length, 3);
     assert.ok(calls.slice(1).every(c => c.req.contract === frozen.sharedContract.content));
@@ -287,7 +355,7 @@ test('parallel_contract cannot skip contract review', options, async t => {
 
 test('artifact channel accepts exactly 1 MiB and refuses one extra byte', options, async t => {
     const exact = await setup(t, 'limit');
-    const result = await exact.approve(exact.plan);
+    const result = await exact.acceptNode(await exact.approve(exact.plan), 'D1');
     assert.equal(result.stage, 'review', result.error);
     const [step] = result.steps;
     assert.equal(step.artifactBytes, 1048576);
@@ -301,8 +369,8 @@ test('artifact channel accepts exactly 1 MiB and refuses one extra byte', option
 });
 
 test('large UTF-8 output travels in scoped chunks and stays outside project JSON', options, async t => {
-    const { plan, approve, run, reopen } = await setup(t, 'large');
-    const result = await approve(plan);
+    const { plan, approve, run, reopen, acceptNode } = await setup(t, 'large');
+    const result = await acceptNode(await approve(plan), 'D1');
     assert.equal(result.stage, 'review', result.error);
     const step = (await reopen()).steps[0];
     assert.equal(step.artifactBytes, 36000);
@@ -367,11 +435,11 @@ test('storage failure retains a terminal receipt across restart, without a new w
         await wait(25);
     }
     assert.ok(saved);
-    assert.equal(JSON.parse(saved).data.projects[0].tasks[0].stage, 'review');
+    assert.equal(JSON.parse(saved).data.projects[0].tasks[0].stage, 'waiting_human_review');
     await rm(file, { recursive: true });
     await rename(file + '.saved', file);
     const result = await reopen();
-    assert.equal(result.stage, 'review');
+    assert.equal(result.stage, 'waiting_human_review');
     assert.equal((await workers()).length, 1);
     assert.equal((await reopen()).steps[0].artifactBytes, 36000);
     await assert.rejects(readFile(journal), { code: 'ENOENT' });

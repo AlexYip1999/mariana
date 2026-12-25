@@ -8,10 +8,14 @@ import { hubRequest, type Project, type Task } from './model'
 import { NativeReceipts } from './NativeDelegation'
 import { stepState } from './useProgress'
 import { Delivery, PreviewButton, CopyButton } from './MessageBody'
+import { SaveWorkflow } from './Workflows'
 
 export type AutoActions = {
+    onSaveWorkflow?: (fields: Record<string, unknown>) => void
     busy: boolean
     onApprove: () => void
+    onSessionApprove?: (pin: string) => void
+    onClearRoles?: () => void
     onCancel: () => void
     onReview: (decision: 'accept' | 'rework', feedback: string) => void
     onRevise: (feedback: string) => void
@@ -50,7 +54,14 @@ export function StepDetails({ step, project }: { step: Step; project: Project })
         <div><dt>承接岗位</dt><dd>{group && group.name + ' · '}{step.name} · {engineLabel(step)}
             {step.nativeTeam && ' · 原生子 Agent × 2'}{step.reused && ' · 复用上版交付'}{step.humanGate && ' · 人工审阅点'}</dd></div>
         <div><dt>分派依据</dt><dd>{step.reason}</dd></div>
+        {step.module && <div><dt>负责模块</dt><dd>{step.module}</dd></div>}
+        {step.roleRun && <div><dt>岗位上下文</dt><dd>{step.roleRun.mode === 'continue'
+            ? '沿用 ' + step.roleRun.turns + ' 次已验收交付'
+            : step.roleRun.mode === 'checkpoint' ? '已整理 · 仅带上次合格交付' : '新建独立会话'}</dd></div>}
+        {step.lesson && <div><dt>随本岗发送的经验</dt><dd>{step.lesson}</dd></div>}
         <div><dt>前置交付</dt><dd>{step.after?.length ? step.after.join('、') : '批准后即可执行'}</dd></div>
+        {step.inputs && step.after?.filter(id => !step.inputs?.some(input => input.from === id))
+            .map(id => <div key={id}><dt>仅等待完成</dt><dd>{id} · 不接收交付内容</dd></div>)}
         <div><dt>验收条件</dt><dd>{step.acceptance}</dd></div>
         {step.inputs?.map(input => <div key={input.from}><dt>获准接收</dt><dd>{input.from} · {input.fields.join('、')}</dd></div>)}
         {step.exports?.map(grant => <div key={grant.to}><dt>允许转交</dt><dd>{grant.to} · {grant.fields.join('、')}</dd></div>)}
@@ -136,6 +147,8 @@ function NodeReviewCard({ project, task, busy, onNodeReview }: {
             return <div key={id} className="auto-node-review-item">
                 <strong>{id} · {step.name}</strong>
                 {step.goal && <p>{step.goal}</p>}
+                {step.acceptance && <p>请核对验收条件：{step.acceptance}</p>}
+                {step.exports?.map(grant => <p key={grant.to}>通过后允许转交给 {grant.to}：{grant.fields.join('、')}</p>)}
                 {step.result && <Delivery text={step.result} simulated={step.engine === 'offline'} />}
                 {step.artifactRef && <Artifact projectId={project.id} task={task} step={step}/>}
                 <div className="auto-feedback">
@@ -242,6 +255,9 @@ export function AutoPlan(props: AutoActions & { task: Task; project: Project; in
     const { project, task, busy, onApprove, onCancel, onNodeReview, onReworkPartial, inline } = props
     const saved = useDraft<Comment>(feedbackKey(task.id))
     const [editing, setEdit] = useState<string>()
+    const offer = task.roleOffer
+    const [rolePin, setRolePin] = useState(offer?.pin)
+    const useRoles = !!offer && offer.pin === rolePin
     const pending = task.stage === 'pending'
     const review = task.stage === 'review'
     const canComment = !task.nextId && (review || pending || task.stage === 'failed' || task.stage === 'rejected' ||
@@ -295,6 +311,9 @@ export function AutoPlan(props: AutoActions & { task: Task; project: Project; in
         </Intro>}
         {clarifying && <ClarificationCard task={task} busy={busy} onRevise={props.onRevise} />}
         {task.rationale && <p className="auto-comment">分工依据 · {task.rationale}</p>}
+        {task.workflow && <p className="auto-comment">工作流 · {({ reuse: '复用', derive: '派生', compose: '重编排' })[task.workflow.mode]}
+            {' · ' + task.workflow.sources.map(source => source.name + ' v' + source.version).join('、')} · 本地拟单</p>}
+        {task.steps.some(step => step.lesson) && pending && <p className="auto-comment">本次将附带所选岗位经验，批准前请逐项核对。</p>}
         {task.sharedContract && <details className="auto-history auto-contract" open={pending || task.stage === 'contract_ready'}>
             <summary>公共契约 · {task.sharedContract.version}</summary>
             <pre className="auto-artifact">{task.sharedContract.content}</pre>
@@ -308,7 +327,7 @@ export function AutoPlan(props: AutoActions & { task: Task; project: Project; in
         {!!task.steps.length && <section className="project-task-card auto-proposal" aria-label="开工方案">
             <header><FileText size={16}/><h2>开工方案</h2><small>{task.steps.length} 张工单{task.reworkScope ? ` · 重跑 ${task.reworkScope.rerunIds.length} / 复用 ${task.reworkScope.reusedIds.length}` : ''}</small></header>
             <ol>{task.steps.map(step => <li key={step.id}>
-                <details open={step.verification?.status === 'error' || undefined}>
+                <details open={(pending && !!step.lesson) || step.verification?.status === 'error' || undefined}>
                     <summary>
                         <ChevronDown size={13}/><strong>{step.id} · {step.goal}</strong>
                         <small>{step.name}{step.nativeTeam && ' · 子 Agent × 2'}
@@ -331,8 +350,29 @@ export function AutoPlan(props: AutoActions & { task: Task; project: Project; in
             {pending && (task.stale ? <p role="alert">此方案的分派依据已过期。请点击「提出修改」，按当前岗位能力重新拟单。</p>
                 : <small>展开工单可检查分派依据、依赖和验收条件。</small>)}
             {simulated && <small>离线岗位仅模拟交接，不产生模型交付。</small>}
+            {pending && offer && props.onSessionApprove && <div className="auto-feedback">
+                <label><input type="checkbox" checked={useRoles} disabled={busy || task.stale}
+                    onChange={event => setRolePin(event.target.checked ? offer.pin : undefined)}/>
+                    启用本次岗位会话复用</label>
+                <small>默认复用同一项目和主会话中已通过整单验收的岗位上下文。取消勾选后，本单独立执行并清除相关岗位的临时记忆。</small>
+                {rolePin && !useRoles && <small role="status">复用来源已变化，请核对后重新勾选。</small>}
+                {offer.sources.map(source => {
+                    const old = project.tasks.find(item => item.id === source.taskId)
+                    const prior = old?.steps.find(step => step.id === source.stepId)
+                    return <details key={source.id}>
+                        <summary>{source.id} · {source.name} · {source.sleeping ? '已休眠' : source.turns + ' 次已验收'}
+                            {' · 约 ' + Math.ceil(source.bytes / 1024) + ' KiB'}</summary>
+                        <p>{old?.text}</p>
+                        {prior?.result && <pre className="auto-artifact">{prior.result}</pre>}
+                    </details>
+                })}
+                {offer.sources.length > 0 && <small>上下文较大或空闲后会重新启动，只带本岗最近一次合格交付（最多 4 KiB，超限不带）。资料或权限有变化时从空会话开始。</small>}
+            </div>}
+            {(task.hasRoleMemory || !!offer?.sources.length) && props.onClearRoles &&
+                <button className="btn ghost" type="button" disabled={busy} onClick={props.onClearRoles}>清理本会话岗位记忆</button>}
             {(pending || task.stage === 'running') && <footer>
-                {pending && <button type="button" className="btn primary" disabled={busy || edit || task.stale} onClick={onApprove}>
+                {pending && <button type="button" className="btn primary" disabled={busy || edit || task.stale}
+                    onClick={() => useRoles && props.onSessionApprove ? props.onSessionApprove(offer.pin) : onApprove()}>
                     <Check size={14} />批准并开工
                 </button>}
                 {canRevise && <button type="button" className="btn" aria-expanded={edit} onClick={() => {
@@ -370,6 +410,8 @@ export function AutoPlan(props: AutoActions & { task: Task; project: Project; in
             {review && <Feedback {...props} review/>}
             {review && canPartialRework && <PartialReworkCard task={task} busy={busy} onReworkPartial={onReworkPartial!} />}
         </section>}
+        {task.stage === 'done' && props.onSaveWorkflow && <SaveWorkflow project={project} task={task}
+            busy={busy} onSave={props.onSaveWorkflow} />}
         <Timeline task={task} inline={inline}/>
     </>
 }

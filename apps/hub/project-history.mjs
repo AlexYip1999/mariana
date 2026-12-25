@@ -58,6 +58,7 @@ export function beginSubmission(projects, project, input) {
             [input.confirmPlanner, input.plannerId, input.plannerModel, input.plannerRevision,
                 input.includeContext, input.contextRevision] : [input.memberIds, input.goals];
         if (op === 'project.auto' && input.schemaVersion !== undefined) details.push(input.schemaVersion);
+        if (op === 'project.auto' && input.workflow !== undefined) details.push(['workflow', input.workflow]);
         digest = createHash('sha256').update(JSON.stringify([op, projectId, groupId, conversationId, text, details]))
             .digest('base64url');
         const prior = project.submissions?.[requestId];
@@ -186,7 +187,8 @@ export async function archive(dataDir, project, resources, entire) {
     const entry = { id: randomUUID(), projectId: project.id, name: project.name, at: new Date().toISOString(),
         kind: entire ? 'project' : 'tasks', count: tasks.length };
     const members = project.members.map(({ id, name, engine }) => ({ id, name, engine }));
-    await archiveFile(dataDir, entry.id).write({ ...entry, groups: project.groups, members, tasks });
+    await archiveFile(dataDir, entry.id).write({ ...entry, groups: project.groups, members, tasks,
+        ...(entire && project.workflows && { workflows: project.workflows }) });
     project.tasks = project.tasks.filter(t => keep.has(t.id));
     // Keep only the used keys for archived work. A delayed retry cannot
     // resurrect it, even after a restart.

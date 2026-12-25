@@ -65,7 +65,8 @@ struct Scratch
 
 AcpConfig Settings(AcpEngine engine, const Scratch& directory, const std::string& instructions,
                    bool native_team = false, const std::string& model = std::string(),
-                   const NativeProgress& progress = NativeProgress())
+                   const NativeProgress& progress = NativeProgress(),
+                   std::shared_ptr<std::atomic<bool>> session_pressure = nullptr)
 {
     const auto* node = _wgetenv(L"MARIANA_NODE");
     if (!node || !fs::path(node).is_absolute())
@@ -80,16 +81,18 @@ AcpConfig Settings(AcpEngine engine, const Scratch& directory, const std::string
     }
     path.resize(length);
     const auto bridge = fs::path(path).parent_path() / "acp" / "bridge.mjs";
-    return {engine,  fs::canonical(node), fs::canonical(bridge), directory.root, instructions, native_team, model,
-            progress};
+    return {
+        engine,   fs::canonical(node),        fs::canonical(bridge), directory.root, instructions, native_team, model,
+        progress, std::move(session_pressure)};
 }
 
 class Member final : public AgentEndpoint
 {
   public:
     Member(AcpEngine engine, const std::string& instructions, bool native_team, const std::string& model,
-           const NativeProgress& progress)
-        : m_endpoint(MakeAcpEndpoint(Settings(engine, m_directory, instructions, native_team, model, progress)))
+           const NativeProgress& progress, std::shared_ptr<std::atomic<bool>> session_pressure)
+        : m_endpoint(MakeAcpEndpoint(
+              Settings(engine, m_directory, instructions, native_team, model, progress, std::move(session_pressure))))
     {}
 
     EndpointResult Execute(const EndpointRequest& request) override
@@ -146,9 +149,11 @@ Deployment LoadDeployment(const std::filesystem::path& file)
 }
 
 std::unique_ptr<AgentEndpoint> MakeMember(const std::string& engine, const std::string& instructions, bool native_team,
-                                          const std::string& model, const NativeProgress& progress)
+                                          const std::string& model, const NativeProgress& progress,
+                                          std::shared_ptr<std::atomic<bool>> session_pressure)
 {
-    return std::make_unique<Member>(Engine(engine), instructions, native_team, model, progress);
+    return std::make_unique<Member>(Engine(engine), instructions, native_team, model, progress,
+                                    std::move(session_pressure));
 }
 
 EndpointResult ProbeMember(const std::string& engine)

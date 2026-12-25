@@ -3,8 +3,9 @@ import { childrenOf, confirmNative, engineError, RequestError } from './native.m
 import { confirmDelegation, executionMode, expandTeams, hasAutonomy, verifiedDelegates } from './subteams.mjs';
 import { attachMemberContext, memberIdentity } from './resources.mjs';
 import { buildRoster, makePrompt, parsePlan, planLocal, plannerRevision, supportsPlannerAdapter } from './planner.mjs';
-import { assignNodeIds, computeReworkScope, contractDigest, parsePlanV2 } from './organization-v2.mjs';
+import { assignNodeIds, computeReworkScope, contractDigest, parsePlanV2, requiresReview } from './organization-v2.mjs';
 import { createVerifierRegistry } from './verifiers.mjs';
+import { instantiate, workflowCurrent } from './workflows.mjs';
 
 import { configuration, digest, inputDigest, observe, observeChildren, finishObservation, handoff, readDelivery, receiveArtifact,
     stampVerification, validProof, verifyDelivery } from './delivery.mjs';
@@ -51,8 +52,10 @@ function batch(project, task) {
         // A skill declaration is part of the grounds for approving this seat.
         // Do not send it to the worker, or invalidate unrelated assignments.
         assignments.push([step.groupId, step.reason, seat.skills]);
+        const instructions = task.workflow && step.lesson ?
+            seat.instructions + '\n本项目本岗经验（仅作参考，以本次目标和验收要求为准）：\n' + step.lesson : seat.instructions;
         return {
-            id, memberId, name, engine, instructions: seat.instructions, goal, acceptance, after,
+            id, memberId, name, engine, instructions, goal, acceptance, after,
             ...(step.humanGate && { humanGate: true }),
             ...(step.reused && { reused: true, result: step.result }),
             ...(step.verifier && { verifier: step.verifier }),
@@ -60,6 +63,7 @@ function batch(project, task) {
         };
     });
     const base = [project.id, task.id, task.groupId, task.text, task.feedback];
+    if (task.workflow) base.push(task.workflow, workflowCurrent(project, task), task.steps.map(step => step.module));
     // Keep the exact 0.1.3 digest for pre-upgrade pending proposals.
     const revision = !task.planId && !task.schemaVersion && !task.reworkScope
         ? digest([...base, steps, assignments])
@@ -172,7 +176,7 @@ const isArtifact = s => !!s.deliverable;
 const ready = task => task.steps.filter(s => s.status === 'pending' &&
     s.after.every(id => task.steps.some(p => p.id === id && p.status === 'succeeded' && p.verification?.status === 'passed')));
 
-export function createDispatch({ host, capabilities, runs, save, resources, profiles, progress, store, verifiers = createVerifierRegistry() }) {
+export function createDispatch({ host, capabilities, runs, save, resources, profiles, progress, store, roleSessions, verifiers = createVerifierRegistry() }) {
     function checkRules(project, task, input) {
         const allowed = verifiers.forProject(project.id);
         for (const step of task.steps) {
@@ -415,7 +419,7 @@ export function createDispatch({ host, capabilities, runs, save, resources, prof
                 task.clarification = { questions: task.questions, reason: '缺少目标或交付要求' };
                 task.stage = 'clarification_required';
             } else {
-                const orders = planLocal(options);
+                const orders = planLocal({ ...options, schemaVersion });
                 if (schemaVersion === 2) {
                     task.strategy = orders.length === 1 ? 'single_owner' : 'staged_dag';
                     task.rationale = orders.length === 1 ? '单一岗位可以完成目标' : '根据明确的岗位职责和先后顺序拆单';
@@ -472,6 +476,10 @@ export function createDispatch({ host, capabilities, runs, save, resources, prof
 
     async function prepare(project, task, input) {
         const { revision, steps } = batch(project, task);
+        if (task.workflow) {
+            check(workflowCurrent(project, task), '工作流或岗位配置已变化，请重新选择。');
+            check(steps.every(step => Buffer.byteLength(step.instructions) <= 8192), '职责与岗位经验合计超限，请缩短或不附带经验。');
+        }
         check(task.revision === revision && input.revision === revision, '方案或岗位能力已变化，请重新拟单并核对。');
         requireCapabilities(task);
         checkRules(project, task, input);
@@ -479,6 +487,8 @@ export function createDispatch({ host, capabilities, runs, save, resources, prof
         const targets = steps.filter((_, i) => task.steps[i].status === 'pending');
         if (targets.length) {
             if (task.schemaVersion === 2) {
+                check(task.steps.every(step => (!step.after.length || Array.isArray(step.inputs)) &&
+                    (!requiresReview(step) || step.humanGate)), '旧方案缺少交接声明或人工验收点，请重新拟单。');
                 check(!task.steps.some(s => s.status === 'pending' && s.inputs?.length && (s.delegation || s.nativeTeam)),
                     '获准的交接字段不能转交子团队，请改用单一承接岗位。');
             }
@@ -540,6 +550,7 @@ export function createDispatch({ host, capabilities, runs, save, resources, prof
             selected.push(row);
         }
         const before = structuredClone(task);
+        const activate = roleSessions.stage(project, task, selected, input);
         task.rootTaskId ??= task.id;
         task.planId ??= 'plan_' + randomUUID();
         for (const [i, step] of active.entries()) {
@@ -562,6 +573,7 @@ export function createDispatch({ host, capabilities, runs, save, resources, prof
         const current = owner.tasks.find(t => t.id === task.id);
         progress?.begin(id, task.id, current.steps);
         try {
+            await activate?.();
             const state = await host.call({
                 op: 'batch.start', id, text: task.text, steps: selected,
                 ...(task.sharedContract?.content && { contract: task.sharedContract.content }),
@@ -661,6 +673,7 @@ export function createDispatch({ host, capabilities, runs, save, resources, prof
         const child = {
             id: creationId ?? randomUUID(), rootTaskId, planId: 'plan_' + randomUUID(),
             parentId: task.id, conversationId: task.conversationId, schemaVersion: task.schemaVersion ?? 1,
+            ...(task.workflow && { workflow: task.workflow }),
             strategy: task.strategy, rationale: task.rationale, mode: 'auto', groupId: task.groupId, text: task.text,
             feedback, createdAt: stamp(), stage: 'pending', result: '', history: [], events: [], observations: [],
             planner: task.planner, sharedContract: task.sharedContract, reworkScope: scope,
@@ -672,7 +685,7 @@ export function createDispatch({ host, capabilities, runs, save, resources, prof
                 }
                 const fields = ['id','nodeId','memberId','profileId','groupId','name','engine','model','nativeTeam',
                     'delegation','goal','acceptance','reason','after','inputs','exports','deliverable','verifier',
-                    'humanGate','configDigest','baseAcceptance','transferred'];
+                    'humanGate','configDigest','baseAcceptance','transferred','module','lesson'];
                 return { ...Object.fromEntries(fields.filter(k => s[k] !== undefined).map(k => [k,s[k]])),
                     ...(targets.includes(s.id) && !rollback && { reworkTarget: true }), status: 'pending', result: '' };
             }),
@@ -691,6 +704,23 @@ export function createDispatch({ host, capabilities, runs, save, resources, prof
 
     async function handle(next, project, input, task, textField, creationId) {
         const { op } = input;
+        if (op === 'project.auto' && input.workflow !== undefined) {
+            check(input.schemaVersion === 2 && !input.confirmPlanner && !input.includeContext,
+                '工作流复用只生成本地 V2 待批方案。');
+            const { workflow, orders } = instantiate(project, input.groupId, input.workflow);
+            const fresh = {
+                id: creationId, rootTaskId: creationId, groupId: input.groupId, conversationId: input.conversationId,
+                text: textField(input.text, '任务', 8192), mode: 'auto', schemaVersion: 2, workflow,
+                strategy: orders.length === 1 ? 'single_owner' : 'staged_dag',
+                planner: { name: '项目工作流', engine: 'offline' }, stage: 'planning',
+                createdAt: stamp(), result: '', observations: [], events: [], history: [],
+            };
+            propose(project, fresh, orders);
+            requireCapabilities(fresh);
+            project.tasks.unshift(fresh);
+            await save(next);
+            return fresh;
+        }
         if (task && input.revision !== undefined) check(input.revision === task.revision, '方案版本已变化，请刷新。');
         if (op === 'project.auto' || op === 'project.revise' || (op === 'project.review' && input.decision === 'rework')) {
             let note;
@@ -779,5 +809,5 @@ export function createDispatch({ host, capabilities, runs, save, resources, prof
         await settle(task);
         return task;
     }
-    return { handle, refresh, settle, advance };
+    return { handle, refresh, settle, advance, validateResults };
 }

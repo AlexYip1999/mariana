@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { RequestError } from './native.mjs';
 import { executionMode } from './subteams.mjs';
-import { filterHandoffPayload, contractDigest } from './organization-v2.mjs';
+import { filterHandoffPayload, contractDigest, requiresReview } from './organization-v2.mjs';
 import { MAX_ARTIFACT_BYTES } from './artifacts.mjs';
 
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -99,14 +99,17 @@ export function validProof(task, step, content) {
         proof.nodeId === step.nodeId && proof.attemptId === step.attemptId && proof.configDigest === step.configDigest &&
         !!step.inputDigest && proof.inputDigest === step.inputDigest && proof.outputDigest === digest(content) &&
         proof.contractDigest === contractDigest(task.sharedContract) &&
-        (step.humanGate ? proof.verifierId === 'human' && proof.reviewer === 'local-user' :
+        ((task.schemaVersion === 2 ? requiresReview(step) : step.humanGate) ?
+            proof.verifierId === 'human' && proof.reviewer === 'local-user' :
             !step.verifier || (proof.verifierId === step.verifier.id && proof.verifierVersion === step.verifier.version &&
                 proof.ruleHash === step.verifier.hash));
 }
 
 export function inputDigest(task, step, evidence) {
     return digest([task.text, step.goal, step.acceptance, step.after, evidence, step.inputs, step.exports,
-        step.deliverable, step.verifier, step.humanGate, step.contextRevision, contractDigest(task.sharedContract)]);
+        step.deliverable, step.verifier, step.humanGate, step.contextRevision, contractDigest(task.sharedContract),
+        ...(task.workflow ? [task.workflow, step.module, step.lesson] : []),
+        ...(step.roleRun ? [step.roleRun] : [])]);
 }
 
 // A dependency is a scheduling constraint. Only the intersection of the
@@ -119,7 +122,8 @@ export async function handoff(store, project, task, step) {
         const content = await readDelivery(store, project, task, prior);
         check(validProof(task, prior, content), id + ' 缺少有效验收凭证。');
         if (task.schemaVersion !== 2) { evidence[id] = content; continue; }
-        const input = step.inputs?.find(i => i.from === id);
+        check(Array.isArray(step.inputs), step.id + ' 缺少交接声明，请重新拟单。');
+        const input = step.inputs.find(i => i.from === id);
         if (!input) continue;
         const grant = prior.exports?.find(g => g.to === step.id);
         check(grant && prior.deliverable?.schema === input.schema && input.fields.every(f =>
@@ -151,7 +155,7 @@ export async function verifyDelivery(verifiers, store, project, task, step, cont
     if (result.status !== 'passed') {
         step.status = 'failed';
         step.error = result.publicFailures?.join('；') || result.error || '独立验收未通过';
-    } else if (step.humanGate) {
+    } else if (task.schemaVersion === 2 ? requiresReview(step) : step.humanGate) {
         step.status = 'waiting_review';
         result = { ...result, status: 'waiting', verifierId: 'human', verifierVersion: '1' };
     } else step.status = 'succeeded';

@@ -1,0 +1,14 @@
+.workflow-entry { margin: 8px 0; font-size: 13px; }
+.workflow-entry > button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 9px; color: var(--primary); background: var(--hub-wash); overflow-wrap: anywhere; }
+.workflow-panel { width: min(560px, calc(100vw - 24px)); max-height: 85dvh; padding: 22px; border: 1px solid var(--rowboat-hairline); border-radius: 16px; color: var(--foreground); background: var(--card); box-shadow: var(--hub-shadow); font-size: 14px; overflow: auto; overflow-wrap: anywhere; }
+.workflow-panel::backdrop { background: rgb(0 0 0 / 35%); }
+.workflow-panel header, .workflow-panel footer, .workflow-panel .wf-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.workflow-panel header { font-size: 17px; }
+.workflow-panel header button, .workflow-panel footer .primary { margin-left: auto; }
+.workflow-panel footer { margin-top: 16px; }
+.workflow-panel p { margin: 8px 0; line-height: 1.55; color: var(--rowboat-ink-secondary); white-space: pre-wrap; }
+.workflow-panel label { display: grid; gap: 5px; margin-top: 12px; }
+.workflow-panel fieldset { min-width: 0; margin: 16px 0; padding: 12px 14px; border: 1px solid var(--rowboat-hairline); border-radius: 10px; }
+.workflow-panel legend { font-weight: 600; }
+.workflow-panel input:not([type=checkbox]), .workflow-panel textarea, .workflow-panel select { width: 100%; min-width: 0; padding: 8px; border-radius: 7px; border: 1px solid var(--input); background: var(--background); color: var(--foreground); }
+.workflow-panel .wf-check { display: flex; align-items: center; gap: 7px; }

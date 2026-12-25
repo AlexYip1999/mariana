@@ -8,6 +8,8 @@ import {
 } from 'lucide-react'
 import { engines, stages, type Group, type Member, type Project, type Task } from './model'
 import { AutoPlan, type AutoActions } from './AutoPlan'
+import { WorkflowPicker } from './Workflows'
+import type { WorkflowChoice } from './model'
 import { AutoBoard, AutoDetail } from './AutoBoard'
 import { engineLabel, hasAutonomy, Subteam } from './Subteam'
 import { NativeReceipts } from './NativeDelegation'
@@ -23,7 +25,8 @@ interface Props extends AutoActions {
     task?: Task
     busy: boolean
     onPropose: (text: string, memberIds: string[], goals: string[]) => void
-    onAuto: (text: string) => void
+    onAuto: (text: string, workflow?: WorkflowChoice) => void
+    onWorkflowState: (fields: Record<string, unknown>) => void
     onAdd?: () => void
 }
 
@@ -45,7 +48,7 @@ export function roster(project: Project, group: Group) {
     return seats
 }
 
-function Draft({ project, group, busy, onPropose, onAuto, onAdd }: Props & { group: Group }) {
+function Draft({ project, group, busy, onPropose, onAuto, onAdd, onWorkflowState }: Props & { group: Group }) {
     const seats = roster(project, group)
     const [text, setText] = useState('')
     const [automatic, setAutomatic] = useState(false)
@@ -100,6 +103,8 @@ function Draft({ project, group, busy, onPropose, onAuto, onAdd }: Props & { gro
                     </button>
                 </div>
             </form>
+            {automatic && <WorkflowPicker project={project} groupId={group.id} text={text.trim()} busy={busy}
+                onChoose={workflow => onAuto(text.trim(), workflow)} onState={onWorkflowState} />}
             {seats.size > 0 && automatic && <div className="assignment-scope">
                 <p>{lead && lead.engine !== 'offline'
                     ? planner + ' 将通过 ' + engineLabel(lead) + ' 拟单。发送目标和岗位信息前会单独确认。'

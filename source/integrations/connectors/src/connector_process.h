@@ -3,6 +3,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -33,5 +34,14 @@ struct ProcessResult
 
 // 默认输出限 1 MiB，显式协商的产物回复另计 JSON 转义开销。
 ProcessResult RunProcess(const ProcessRequest& request);
+
+class ProcessChannel
+{
+  public:
+    virtual ~ProcessChannel() = default;
+    virtual ProcessResult Exchange(const ProcessRequest& request) = 0;
+};
+
+std::unique_ptr<ProcessChannel> OpenChannel(const ProcessRequest& request);
 
 } // namespace agent::connectors::detail
