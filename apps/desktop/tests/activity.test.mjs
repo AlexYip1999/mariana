@@ -55,7 +55,7 @@ for (const choice of [0, 1]) test('crashed page recovers after ' + (choice ? 'cl
     {timeout: 145000}, async t => {
     const {app, primary, api, page} = await client(t)
     const {chatId} = await api('chat.create', {name:'崩溃恢复检查',engine:'offline'})
-    await page.getByLabel('消息内容').waitFor()
+    await page.waitForURL('**/#chat/' + chatId)
     await until(() => primary.evaluate(win => win.isVisible() && !win.webContents.isLoading()))
     await app.evaluate(({dialog}, response) => {
         globalThis.prompts = []
@@ -100,7 +100,7 @@ for (const choice of [0, 1]) test('crashed page recovers after ' + (choice ? 'cl
 for (const duration of ['0','800']) test('one private completion alert per background reply with delay ' + duration, async t => {
     const {api, primary, page, app} = await client(t, {MARIANA_OFFLINE_WORK_MS:duration})
     const {chatId} = await api('chat.create', {name:'通知测试',engine:'offline'})
-    await page.getByLabel('消息内容').waitFor()
+    await page.waitForURL('**/#chat/' + chatId)
     await app.evaluate(({Notification}) => {
         globalThis.alerts = []
         Notification.isSupported = () => true

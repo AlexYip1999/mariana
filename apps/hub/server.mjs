@@ -220,7 +220,7 @@ export async function startHub({
                 tasks: projects.flatMap(p => p.tasks.map(t => ({ id: t.id, stage: t.stage, name: p.name, title: t.text.slice(0, 60) }))),
                 replies: chats.flatMap(c => {
                     const m = c.messages.at(-1);
-                    return m?.role === 'assistant' ? [{ id: m.id, stage: m.status, chatId: c.id, name: c.name }] : [];
+                    return m?.role === 'assistant' ? [{ id: m.id, stage: m.status, chatId: c.id, name: c.title ?? c.name }] : [];
                 }),
             };
         },

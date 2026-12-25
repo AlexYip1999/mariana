@@ -10,12 +10,11 @@ async function sequence(d, team = 'studio') {
 }
 
 async function chat(d, name) {
-    const {page, click} = d
-    await click('新建对话')
-    await page.getByLabel('对话名称').fill(name)
-    await click('创建对话')
+    const {page, api} = d
+    const { chatId } = await api('chat.create', { name, engine: 'offline' })
+    await page.goto(new URL('/#chat/' + chatId, page.url()).href)
     await page.getByLabel('消息内容',{exact:true}).waitFor()
-    return page.url().split('/').at(-1)
+    return chatId
 }
 
 test('sequential dispatch reconciles lost responses, reload retries reuse the intent and later text survives', async t => {
@@ -73,11 +72,15 @@ test('dirty configuration, new conversation, proposal and acceptance notes survi
     assert.equal(await info.inputValue(),'先核对需求')
     await click('保存配置')
     await click('新建对话')
-    await page.getByLabel('对话名称').fill('暂时没有保存')
+    await page.waitForURL('**/#chat/new')
+    await page.getByLabel('消息内容').fill('暂时没有保存')
     await back()
     await click('新建对话')
-    assert.equal(await page.getByLabel('对话名称').inputValue(),'暂时没有保存')
+    await page.waitForURL('**/#chat/new')
+    assert.equal(await page.getByLabel('消息内容').inputValue(),'暂时没有保存')
     await click('取消')
+    await page.waitForURL('**/#chat/'+conversationId)
+    assert.equal((await api('chat.list')).chats.length,2)
     const {projectId,groupId}=await api('project.create',{name:'发布检查',assistant:{name:'助理'}})
     await api('project.add',{projectId,groupId,name:'校对员',skills:['校对']})
     await api('project.auto',{projectId,groupId,text:'校对发布说明',conversationId,requestId:crypto.randomUUID()})

@@ -20,6 +20,16 @@ export async function client(t, opts={}) {
     const api = await connection(url)
     const button = (name, p=page) => p.getByRole('button',{name,exact:true})
     const click = (name,p=page) => button(name,p).click()
+    const startChat = async text => {
+        await click('新建对话')
+        await page.waitForURL('**/#chat/new')
+        const input = page.getByLabel('消息内容',{exact:true})
+        await input.and(page.locator(':focus')).waitFor()
+        await input.fill(text)
+        await click('发送消息')
+        await page.waitForURL(/\/#chat\/[0-9a-f-]{36}$/)
+        return page.url().split('/').at(-1)
+    }
     const state = () => page.evaluate(()=>window.marianaDesktop.state())
     const other = async (fn = () => page.evaluate(()=>window.marianaDesktop.newWindow())) => {
         const next = app.waitForEvent('window',{timeout:7000})
@@ -29,7 +39,7 @@ export async function client(t, opts={}) {
         await tab.locator('#tab-chat').waitFor()
         return tab
     }
-    return {...env, primary, url, api, button, click, state, other}
+    return {...env, primary, url, api, button, click, state, other, startChat}
 }
 export async function connection(url) {
     const token = (await (await fetch(url)).text()).match(/name="hub-token" content="([a-f0-9]+)"/)?.[1]

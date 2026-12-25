@@ -130,7 +130,7 @@ export function Hub() {
     const showTeam = useCallback((path?: string) => navigate('team', path), [navigate])
     const startChat = useCallback((engine: Engine, name?: string, instructions?: string, agentId?: string) => {
         setLaunch(last => ({ engine, name, instructions, agentId, seq: (last?.seq ?? 0) + 1 }))
-        navigate('chat')
+        navigate('chat', 'new')
     }, [navigate])
 
     useLayoutEffect(() => {

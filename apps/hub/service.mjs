@@ -120,6 +120,20 @@ export async function createService({ home, dataDir, host, verifiers }) {
             return null;
         }
         if (op.startsWith('project.')) {
+            if (op === 'project.auto' && input.conversationDraft !== undefined) {
+                check(input.conversationId === undefined, '不能同时指定新会话和已有会话。');
+                const { conversationDraft, ...plan } = input;
+                const { id: conversationId, undo } = await chats.prepareConversation(input);
+                try {
+                    // Never pass a private Agent brief to the project planner.
+                    const snapshot = await projects({ ...plan, conversationId });
+                    return { ...snapshot, capabilities, conversationId };
+                } catch (error) {
+                    // A dispatch error may follow a durable planning intent.
+                    if (!projects.referencesConversation(conversationId)) await undo();
+                    throw error;
+                }
+            }
             const snapshot = await projects(input);
             return snapshot ? { ...snapshot, capabilities } : null;
         }

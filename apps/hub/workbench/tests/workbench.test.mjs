@@ -19,6 +19,14 @@ async function workbench(t, launch = startHub) {
     await mkdir(skill, { recursive: true })
     await writeFile(path.join(skill, 'SKILL.md'), 'PRIVATE_REPLAY_SKILL')
     const hub = await launch({ home, dataDir, port: 0 })
+    const token = (await (await fetch(hub.url)).text()).match(/name="hub-token" content="([a-f0-9]+)"/)[1]
+    const api = async (op, fields = {}) => {
+        const response = await fetch(hub.url + '/api', { method: 'POST', body: JSON.stringify({ op, ...fields }),
+            headers: { origin: hub.url, 'x-hub-token': token, 'content-type': 'application/json' } })
+        const result = await response.json()
+        assert.ok(result.ok, result.error)
+        return result.data
+    }
     let context
     t.after(async () => {
         await context?.close()
@@ -78,22 +86,70 @@ async function workbench(t, launch = startHub) {
         }
         return autoProject
     }
-    return { page, dataDir, hub, errors, capture, button, click, tab, switchTo, dialog, create, addMember, createProjectTeam }
+    return { page, dataDir, hub, errors, capture, button, click, tab, switchTo, dialog, create, addMember,
+        createProjectTeam, api }
 }
 
-test('late chat acknowledgements clear only their own draft and retry after reload is idempotent', async t => {
-    const { page, hub, click, dataDir } = await workbench(t)
-    const input = page.getByLabel('消息内容')
+test('new conversations start in the composer and keep automatic or edited titles separate from the Agent', async t => {
+    const { page, hub, api, click, button, errors } = await workbench(t)
+    const input = page.getByLabel('消息内容', { exact: true })
+    const writes = []
+    page.on('request', request => {
+        if (!request.url().endsWith('/api')) return
+        const { op } = request.postDataJSON()
+        if (op.startsWith('chat.') && op !== 'chat.list') writes.push(op)
+    })
     await page.goto(hub.url)
-    await page.getByLabel('对话名称').fill('已有对话')
-    await click('创建对话')
+    await click('新建对话')
+    await page.locator('textarea[aria-label="消息内容"]:focus').waitFor()
+    assert.ok(await button('发送消息').isDisabled())
+    assert.equal(await button('创建对话').count(), 0)
+    assert.equal(await page.getByLabel('对话名称').count(), 0)
+    assert.ok(await page.getByLabel('Agent 名称（可选）').isHidden())
+    await input.fill('尚未决定要不要发送')
+    await click('取消')
+    assert.equal(await input.inputValue(), '')
+    assert.deepEqual((await api('chat.list')).chats, [])
+    assert.deepEqual(writes, [])
+
+    await input.fill('核对回放\n  的验收结果')
+    await input.press('Enter')
+    await button('打开对话 核对回放 的验收结果').waitFor()
+    await page.getByRole('log').getByText(/离线模拟 · 已收到/).waitFor()
+    assert.deepEqual(writes, ['chat.start'])
+    const { chats: [first] } = await api('chat.list')
+    assert.equal(first.name, '助手')
+    assert.equal(first.titleSource, 'auto')
+    assert.equal(first.messages.length, 2)
+    await click('对话配置')
+    await page.getByLabel('对话标题').fill('发布前验收')
+    await click('保存配置')
+    await button('打开对话 发布前验收').waitFor()
+    await input.fill('继续检查异常分支')
+    await click('发送消息')
+    await page.getByRole('log').getByText(/离线模拟 · 已收到/).nth(1).waitFor()
+    await page.reload()
+    await button('打开对话 发布前验收').waitFor()
+    const { chats } = await api('chat.list')
+    assert.equal(chats.length, 1)
+    const [saved] = chats
+    assert.deepEqual([saved.id, saved.title, saved.titleSource, saved.name, saved.messages.length],
+        [first.id, '发布前验收', 'manual', first.name, 4])
+    assert.deepEqual(errors, [])
+})
+
+test('late chat acknowledgements clear only their own draft and retry after reload is idempotent', async t => {
+    const { page, hub, click, dataDir, api } = await workbench(t)
+    const input = page.getByLabel('消息内容')
+    await api('chat.create', { name: '已有对话', engine: 'offline' })
+    await page.goto(hub.url)
     await input.waitFor()
     let blocked = false
     const keys = []
     await page.route('**/api', async route => {
         const { op, requestId } = route.request().postDataJSON()
         if (op === 'chat.list' && blocked) return route.abort('failed')
-        if (op === 'chat.create' || op === 'chat.send') {
+        if (op === 'chat.start' || op === 'chat.send') {
             keys.push(requestId)
             if (keys.length <= 3) {
                 assert.ok((await (await route.fetch()).json()).ok)
@@ -112,8 +168,8 @@ test('late chat acknowledgements clear only their own draft and retry after relo
         await uncertain.waitFor({state:'hidden'})
     }
     await click('新建对话')
-    await page.getByLabel('对话名称').fill('延迟确认')
-    await click('创建对话')
+    await input.fill('延迟确认')
+    await click('发送消息')
     await recover()
     await page.locator('.solo-header h1').filter({hasText:'延迟确认'}).waitFor()
     await input.fill('第一轮')
@@ -134,14 +190,16 @@ test('late chat acknowledgements clear only their own draft and retry after relo
     assert.ok(keys[2] && keys[2] === keys[3])
     const {chats} = JSON.parse(await readFile(path.join(dataDir,'chats.json'),'utf8'))
     assert.equal(chats.length,2)
-    assert.deepEqual(chats[0].messages.filter(m => m.role === 'user').map(m => m.text), ['第一轮','相同内容重试'])
+    assert.equal(chats[0].requestId, undefined)
+    assert.equal(chats[0].messages[0].requestId, keys[0])
+    assert.deepEqual(chats[0].messages.filter(m => m.role === 'user').map(m => m.text), ['延迟确认','第一轮','相同内容重试'])
 })
 
 test('two browser pages merge a rename with a brief change and keep a stale conflicting edit', async t => {
-    const {page, hub, click, button} = await workbench(t)
-    await page.goto(hub.url)
-    await page.getByLabel('对话名称').fill('原始名称')
-    await click('创建对话')
+    const {page, hub, click, button, api} = await workbench(t)
+    const { chatId } = await api('chat.create', { name: '原始角色', engine: 'offline' })
+    await page.goto(hub.url + '/#chat/' + chatId)
+    await page.getByLabel('消息内容').waitFor()
     await click('对话配置')
     const b = await page.context().newPage()
     await b.goto(page.url())
@@ -149,7 +207,7 @@ test('two browser pages merge a rename with a brief change and keep a stale conf
     await page.getByLabel('岗位职责').fill('第一份职责')
     await click('保存配置')
     await page.getByLabel('消息内容').waitFor()
-    await b.getByLabel('对话名称').fill('新名称')
+    await b.getByLabel('对话标题').fill('新名称')
     await button('保存配置', b).click()
     await b.getByLabel('消息内容').waitFor()
     await button('对话配置', b).click()
@@ -164,7 +222,7 @@ test('two browser pages merge a rename with a brief change and keep a stale conf
     assert.equal(await b.getByLabel('岗位职责').inputValue(),'待核对的草稿')
     await button('加载最新配置',b).click()
     assert.equal(await b.getByLabel('岗位职责').inputValue(),'已提交的职责')
-    assert.equal(await b.getByLabel('对话名称').inputValue(),'新名称')
+    assert.equal(await b.getByLabel('对话标题').inputValue(),'新名称')
 })
 
 test('handover a lead, release a seat and reopen a read-only project archive', async t => {
@@ -392,9 +450,10 @@ test('conversation search, status filters and task navigation preserve the selec
     await turn.waitFor()
     const id = await turn.getAttribute('data-task-id')
     await click('新建对话')
-    await page.getByLabel('对话名称').fill('回放核对')
-    await click('创建对话')
     const draft = page.getByLabel('消息内容', { exact: true })
+    await draft.fill('回放核对')
+    await click('发送消息')
+    await page.getByRole('log').getByText(/离线模拟 · 已收到/).waitFor()
     await draft.fill('保留在单聊里的草稿')
     const chatUrl = page.url()
     await tab('会话').press('ArrowDown')
@@ -731,13 +790,12 @@ test('two browser tabs approving the same verified human gate cause only one dow
     })
 
 test('partial rework remains approvable in the originating chat after reload', {timeout:40000}, async t=>{
-  const {page,hub,dataDir,button,click,switchTo,createProjectTeam,errors}=await workbench(t)
+  const {page,hub,dataDir,button,click,switchTo,createProjectTeam,errors,api}=await workbench(t)
   const log=page.getByRole('log',{name:'对话记录'})
   const toggle=page.getByRole('switch',{name:'团队模式'})
   const goal='并行开发战斗回放功能和撰写回放说明，然后测试战斗回放'
   await page.goto(hub.url)
-  await page.getByLabel('对话名称').fill('回放验收')
-  await click('创建对话')
+  await click('新建对话')
   await toggle.waitFor()
   await toggle.click()
   await click('组织管理')
@@ -746,16 +804,20 @@ test('partial rework remains approvable in the originating chat after reload', {
   await page.getByRole('combobox',{name:'项目',exact:true}).selectOption({label:project})
   await page.getByRole('combobox',{name:'工作组'}).selectOption({label:'整个项目'})
   await page.getByLabel('团队目标',{exact:true}).fill(goal)
+  assert.equal((await api('chat.list')).chats.length,0)
   await click('生成开工方案')
   await click('批准并开工')
   await button('验收通过').waitFor()
+  const {chats}=await api('chat.list')
+  assert.equal(chats.length,1)
+  assert.deepEqual([chats[0].title,chats[0].titleSource,chats[0].messages],[goal,'auto',[]])
   await page.getByText('仅返工指定节点（保留已验收节点）').click()
   await page.locator('.auto-partial-targets label').filter({hasText:'D3'}).locator('input').check()
   await page.getByLabel('局部返工意见').fill('补充边界断言')
   await click('发起局部返工')
   await log.locator('[data-stage="rejected"]').waitFor()
   const [child,parent]=JSON.parse(await readFile(path.join(dataDir,'projects.json'),'utf8')).projects[0].tasks
-  assert.ok(parent.conversationId)
+  assert.equal(parent.conversationId,chats[0].id)
   assert.equal(child.parentId,parent.id)
   assert.equal(child.conversationId,parent.conversationId)
   assert.equal(child.stage,'pending')
@@ -1092,9 +1154,10 @@ test('switch between agent conversations, resources and approved team workflows 
         page.on('request', req => { if (req.isNavigationRequest()) documents.push(req.url()) })
         const chatName = '单人回放助手'
         const personal = page.getByLabel('消息内容')
-        await page.getByLabel('对话名称').fill(chatName)
+        await click('新建对话')
+        await page.locator('summary').filter({ hasText: '更多设置' }).click()
+        await page.getByLabel('Agent 名称（可选）').fill(chatName)
         await page.getByLabel('岗位职责').fill('检查战斗回放数据')
-        await click('创建对话')
         await personal.fill('检查回放一致性')
         await click('发送消息')
         await page.getByRole('log').getByText(/离线模拟 · 已收到/).waitFor()
@@ -1163,8 +1226,10 @@ test('switch between agent conversations, resources and approved team workflows 
         assert.ok(!JSON.stringify(savedResources).includes('PRIVATE_REPLAY_SKILL'))
         await switchTo('组织管理')
         await click('单独对话')
-        await page.getByText(/已带入岗位名称/).waitFor()
-        assert.equal(await page.getByLabel('对话名称').inputValue(), 'SLG 程序员')
+        await page.getByText(/共用此 Agent 的配置/).waitFor()
+        await page.getByText('更多设置', { exact: true }).click()
+        assert.ok(await page.getByLabel('复用此 Agent 的配置、技能与记忆').isChecked())
+        assert.equal(await page.getByLabel('Agent 名称').inputValue(), 'SLG 程序员')
         assert.equal(await page.getByLabel('岗位职责').inputValue(), '负责 SLG 战斗回放')
         await capture('member-chat')
         await click('取消')
@@ -1270,7 +1335,7 @@ test('switch between agent conversations, resources and approved team workflows 
         await button('启动团队').waitFor()
         await switchTo('终端')
         await page.locator('[data-engine="claude-code"]').click()
-        await page.locator('form[aria-label="新建 Agent 对话"] select').waitFor()
+        await page.locator('select[aria-label="执行引擎"]').waitFor()
         assert.equal(await page.getByLabel('执行引擎').inputValue(), 'claude-code')
         await click('取消')
         await click('对话配置')
@@ -1349,14 +1414,13 @@ test('discuss, delegate, approve, rework and quote a delivery in the original co
     const goal = '并行开发战斗回放功能和撰写回放说明，然后测试战斗回放'
     try {
         await page.goto(hub.url)
-        await page.getByLabel('对话名称').fill('需求讨论')
-        await click('创建对话')
+        await click('新建对话')
         await toggle.waitFor()
         assert.equal(await toggle.isChecked(), false)
+        await send('仅自己可见的备忘')
         const chatUrl = page.url()
         assert.match(chatUrl, /#chat\/[0-9a-f-]{36}$/)
         const conversationId = chatUrl.split('#chat/')[1]
-        await send('仅自己可见的备忘')
         await send(goal)
         await personal.fill('先留在单聊里的草稿')
         await button('引用到团队', log.locator('article[data-own]').last()).click()
@@ -1443,11 +1507,10 @@ test('discuss, delegate, approve, rework and quote a delivery in the original co
         assert.equal(await toggle.isChecked(), false)
         await capture('thread-done')
         await click('新建对话')
-        await page.getByLabel('对话名称').fill('其他讨论')
-        await click('创建对话')
         await personal.waitFor()
         assert.equal(await tasks.count(), 0)
         assert.equal(await log.locator('article').count(), 0)
+        await send('其他讨论')
         await switchTo('组织管理')
         await page.locator('.project-window-session').first().click()
         await click('返回会话')
@@ -1499,7 +1562,6 @@ test('reuse an Agent across conversations and project roles without copying priv
     const editor = page.getByRole('dialog', { name: '技能与记忆' })
     const log = page.getByRole('log', { name: '对话记录' })
     const composer = page.getByLabel('消息内容', { exact: true })
-    const title = page.getByLabel('对话名称', { exact: true })
     const projectButton = button('新建项目', page.getByLabel('项目与任务'))
     const read = async name => JSON.parse(await readFile(path.join(dataDir, name + '.json'), 'utf8'))
     const privateText = '这条讨论只留在原会话'
@@ -1522,21 +1584,25 @@ test('reuse an Agent across conversations and project roles without copying priv
         await dialog.getByLabel('选择 Agent', { exact: true }).selectOption(id)
         await dialog.getByLabel('岗位别名').fill(alias)
     }
-    const newChat = async name => {
-        await title.fill(name)
-        await click('创建对话')
-        await composer.waitFor()
+    const newChat = async text => {
         assert.equal(await log.locator('article').count(), 0)
+        await composer.fill(text)
+        await click('发送消息')
+        await log.getByText(/离线模拟 · 已收到/).waitFor()
+        assert.equal(await log.locator('article[data-own]').count(), 1)
+        await button('打开对话 ' + text).waitFor()
         return new URL(page.url()).hash.split('/')[1]
     }
     try {
         await page.goto(hub.url)
+        await page.getByText('更多设置', { exact: true }).click()
+        await page.getByLabel('Agent 名称（可选）').fill('战斗日志助手')
         await page.getByLabel('岗位职责').fill('核对战斗日志')
         const original = await newChat('战斗讨论')
         const agentId = 'chat/' + original + '/agent'
         await composer.fill(privateText)
         await click('发送消息')
-        await log.getByText(/离线模拟 · 已收到/).waitFor()
+        await log.getByText(/离线模拟 · 已收到/).nth(1).waitFor()
         await click('对话配置')
         await click('技能与记忆')
         await editor.getByLabel('replay-check').check()
@@ -1548,7 +1614,7 @@ test('reuse an Agent across conversations and project roles without copying priv
         await click('取消')
 
         await click('Agent 库')
-        await button('选择 Agent 战斗讨论', library).click()
+        await button('选择 Agent 战斗日志助手', library).click()
         await library.getByLabel('Agent 名称').fill('回放专家')
         await library.getByLabel('Agent 职责').fill(rule)
         await library.getByLabel('岗位能力').fill('回放、验收')
@@ -1596,7 +1662,8 @@ test('reuse an Agent across conversations and project roles without copying priv
         assert.equal(new Set([original, sibling, fromSeat]).size, 3)
         await page.reload()
         await composer.waitFor()
-        assert.equal(await log.locator('article').count(), 0)
+        assert.equal(await log.locator('article[data-own]').count(), 1)
+        assert.equal(await log.getByText(privateText).count(), 0)
         await click('打开对话 战斗讨论')
         await log.locator('article[data-own]').getByText(privateText, { exact: true }).waitFor()
         await click('Agent 库')
@@ -1645,7 +1712,8 @@ test('reuse an Agent across conversations and project roles without copying priv
         assert.equal(projects[1].tasks.length, 0)
         const { chats } = await read('chats')
         assert.deepEqual(chats.map(c => c.agentId), [agentId, agentId, agentId])
-        assert.deepEqual(chats.filter(c => c.messages.length).map(c => c.id), [original])
+        assert.deepEqual(chats.filter(c => c.messages.some(m => m.text === privateText)).map(c => c.id), [original])
+        assert.deepEqual(chats.map(c => c.title).sort(), ['战斗讨论', '第二次讨论', '发布讨论'].sort())
         const resources = await read('resources')
         assert.deepEqual(Object.keys(resources.bindings), [agentId])
         assert.deepEqual(resources.memories.map(note => note.scope), [agentId, agentId])
@@ -1682,7 +1750,7 @@ test('native delegation is opt-in and a declined chat never dispatches', { timeo
     // Block network submission even if the confirmation regresses.
     await page.route('**/api', async route => {
         const input = route.request().postDataJSON()
-        if (!['chat.send', 'project.approve'].includes(input.op)) return route.continue()
+        if (!['chat.start', 'chat.send', 'project.approve'].includes(input.op)) return route.continue()
         requests.push(input)
         await route.abort()
     })
@@ -1703,7 +1771,6 @@ test('native delegation is opt-in and a declined chat never dispatches', { timeo
     await button('发起单聊', library).waitFor()
     await capture('native-profile')
     await button('发起单聊', library).click()
-    await click('创建对话')
     const input = page.getByLabel('消息内容')
     await input.fill('核对两份结果')
     let prompt
@@ -1727,7 +1794,7 @@ test('native delegation is opt-in and a declined chat never dispatches', { timeo
         await button('保存档案', library).click()
         const updated = await (await response).json()
         assert.ok(updated.ok, updated.error)
-        await button('关闭', library).click()
+        await button('发起单聊', library).click()
         const explicit = []
         page.on('dialog', async modal => {
             explicit.push(modal.message())
@@ -1848,7 +1915,6 @@ test('shared subteams keep existing drafts, prevent cycles and verify two levels
             await capture('subteam-mobile')
             await page.setViewportSize({ width: 1400, height: 884 })
             await button('发起单聊', library).click()
-            await click('创建对话')
             await input.fill('检查日志')
             await click('发送消息')
             const branch = log.getByRole('group', { name: '子团队协作' })
@@ -1892,7 +1958,7 @@ test('model and descendant disclosures match the selected profiles before extern
         // No real external command may be dispatched in the browser suite.
         await page.route('**/api', async route => {
             const input = route.request().postDataJSON()
-            if (!['chat.send', 'project.auto', 'project.approve'].includes(input.op)) return route.continue()
+            if (!['chat.start', 'chat.send', 'project.auto', 'project.approve'].includes(input.op)) return route.continue()
             sent.push(input)
             await route.fulfill({ json: { ok: false, error: '已拦截测试请求' } })
         })
@@ -1908,7 +1974,6 @@ test('model and descendant disclosures match the selected profiles before extern
         await model.blur()
         await capture('subteam-models')
         await button('发起单聊', library).click()
-        await click('创建对话')
         const input = page.getByLabel('消息内容')
         await input.fill('核对方案')
         page.once('dialog', async modal => { prompts.push(modal.message()); await modal.dismiss() })
@@ -1918,8 +1983,9 @@ test('model and descendant disclosures match the selected profiles before extern
         page.on('dialog', async modal => { prompts.push(modal.message()); await modal.accept() })
         await click('发送消息')
         await page.getByText('已拦截测试请求').waitFor()
-        assert.equal(sent[0].op, 'chat.send')
-        assert.ok(sent[0].agentRevision)
+        assert.equal(sent[0].op, 'chat.start')
+        assert.equal(sent[0].agentId, lead)
+        assert.ok(sent[0].profileRevision)
         await reuse(lead)
         await click('从这里开始任务')
         await page.getByRole('textbox', { name: '任务内容' }).fill('核对方案')
@@ -2475,7 +2541,6 @@ test('autonomous dispatch shows parallel work, dependent rework and unused seats
             assert.equal(await autonomous.isChecked(), false)
             await autonomous.check()
             await button('发起单聊', library).click()
-            await click('创建对话')
             await input.fill(goal)
             await click('发送消息')
             const chat = log.getByRole('group', { name: '子团队协作' })
@@ -2542,7 +2607,7 @@ test('nested autonomous calls require informed consent for both chat and project
         const prompts = []
         await page.route('**/api', async route => {
             const input = route.request().postDataJSON()
-            if (!['chat.send', 'project.auto', 'project.approve'].includes(input.op)) return route.continue()
+            if (!['chat.start', 'chat.send', 'project.auto', 'project.approve'].includes(input.op)) return route.continue()
             sent.push(input)
             await route.fulfill({ json: { ok: false, error: '已拦截自主派工' } })
         })
@@ -2554,7 +2619,6 @@ test('nested autonomous calls require informed consent for both chat and project
         const lead = await add('项目总监', manager, 'codex', 'lead[low]')
         await button('编辑子 Agent 评审主管', library).getByText(/自主派工/).waitFor()
         await button('发起单聊', library).click()
-        await click('创建对话')
         let accept = false
         page.on('dialog', async dialog => {
             prompts.push(dialog.message())
@@ -2583,7 +2647,7 @@ test('nested autonomous calls require informed consent for both chat and project
             assert.equal(sent.length, before + 1)
         }
         await page.getByLabel('消息内容').fill('评审资料')
-        await send('发送消息', 'chat.send')
+        await send('发送消息', 'chat.start')
         await reuse(lead)
         await click('从这里开始任务')
         await page.getByRole('textbox', { name: '任务内容' }).fill('评审资料')

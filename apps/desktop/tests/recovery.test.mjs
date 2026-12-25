@@ -4,16 +4,15 @@ import { tmpdir } from 'node:os'
 import { chromium } from 'playwright-core'
 import { client, test, until, join } from './helpers.mjs'
 
-test('accepted create and send recover from lost responses and a subsequent identical turn is intentional', async t => {
-    const { page, api, click } = await client(t)
+test('accepted first and subsequent turns recover from lost responses and a later identical turn is intentional', async t => {
+    const { page, api, click, startChat } = await client(t)
     const attempts = []
-    await api('chat.create', {name:'初始对话', engine:'offline'})
+    const {chatId} = await api('chat.create', {name:'初始对话', engine:'offline'})
     const input = page.getByLabel('消息内容')
-    await input.waitFor()
-    await click('新建对话')
+    await page.waitForURL('**/#chat/' + chatId)
     await page.route('**/api', async route => {
         const { op, requestId } = route.request().postDataJSON()
-        if (['chat.create', 'chat.send'].includes(op)) {
+        if (['chat.start', 'chat.send'].includes(op)) {
             attempts.push({ op, requestId })
             if (attempts.length <= 2) {
                 const reply = await (await route.fetch()).json()
@@ -23,22 +22,25 @@ test('accepted create and send recover from lost responses and a subsequent iden
         }
         return route.continue()
     })
-    await page.getByLabel('对话名称').fill('新建校对')
-    await click('创建对话')
-    await input.waitFor()
-    assert.equal((await api('chat.list')).chats.length, 2)
-    for (const count of [2, 4]) {
+    const id = await startChat('新建校对')
+    const { chats } = await api('chat.list')
+    assert.equal(chats.length, 2)
+    const first = chats.find(c => c.id === id)
+    assert.deepEqual([first.title, first.titleSource, first.name, first.messages.length], ['新建校对', 'auto', '助手', 2])
+    assert.equal(first.messages[0].requestId, attempts[0].requestId)
+    await until(() => input.isEditable())
+    for (const count of [4, 6]) {
         await input.fill('核对材料')
         await click('发送消息')
         await until(async () => {
-            const {messages} = (await api('chat.list')).chats.find(c => c.name === '新建校对')
+            const {messages} = (await api('chat.list')).chats.find(c => c.id === id)
             return messages.length === count && messages.at(-1).status === 'done'
         })
         await until(async () => await input.inputValue() === '')
         await until(() => input.isEditable())
         assert.equal(await page.locator('.solo-error').count(), 0)
     }
-    assert.equal(attempts.length, 3)
+    assert.deepEqual(attempts.map(a => a.op), ['chat.start', 'chat.send', 'chat.send'])
     assert.notEqual(attempts[1].requestId, attempts[2].requestId)
 })
 
@@ -51,14 +53,14 @@ test('two desktop editors merge independent fields and preserve a conflicting dr
     await page.getByLabel('岗位职责').fill('新职责')
     await click('保存配置')
     await page.locator('.solo-prompt').waitFor()
-    await b.getByLabel('对话名称').fill('新名称')
+    await b.getByLabel('对话标题').fill('新名称')
     await click('保存配置', b)
     await b.locator('.solo-prompt').waitFor()
     const latest = (await api('chat.list')).chats[0]
-    assert.deepEqual([latest.name,latest.instructions], ['新名称','新职责'])
+    assert.deepEqual([latest.title,latest.name,latest.instructions], ['新名称','审阅文案','新职责'])
     await click('对话配置', b)
     await b.getByLabel('岗位职责').fill('我的草稿')
-    await api('chat.configure', {id, name:latest.name, instructions:'另一客户端'})
+    await api('chat.configure', {id, title:latest.title, instructions:'另一客户端'})
     await button('保留我的修改', b).waitFor()
     assert.ok(await button('保存配置', b).isDisabled())
     assert.equal(await b.getByLabel('岗位职责').inputValue(), '我的草稿')
@@ -88,11 +90,11 @@ test('browser and desktop editors share the same configuration guard, independen
     await click('加载最新配置',web)
     await api('chat.send',{id,text:'一轮对话'})
     await until(async () => (await api('chat.list')).chats[0].messages.at(-1).status === 'done')
-    await web.getByLabel('对话名称').fill('新名称')
+    await web.getByLabel('对话标题').fill('新名称')
     await click('保存配置',web)
     await web.getByLabel('消息内容').waitFor()
     const [saved] = (await api('chat.list')).chats
-    assert.deepEqual([saved.name,saved.instructions,saved.messages.length], ['新名称','客户端修改',2])
+    assert.deepEqual([saved.title,saved.name,saved.instructions,saved.messages.length], ['新名称','原名称','客户端修改',2])
 })
 
 for (const source of ['project', 'chat', 'sequence']) test('quit guard with damaged storage and active ' + source, async t => {

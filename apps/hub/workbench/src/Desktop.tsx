@@ -144,8 +144,8 @@ function Palette({ tabs, projects, settings, inbox, close, running, onTask, onTe
     useEffect(() => {
         if (inbox || running) return
         let open = true
-        void hubRequest<{chats: {name:string; id:string}[]}>('chat.list').then(data => {
-            if (open) setChats(data.chats.map(c => ({ name: c.name, hint: '会话', action: () => onTask(c.id) })))
+        void hubRequest<{chats: {name:string; title?:string; id:string}[]}>('chat.list').then(data => {
+            if (open) setChats(data.chats.map(c => ({ name: c.title ?? c.name, hint: '会话 · ' + c.name, action: () => onTask(c.id) })))
         }).catch(() => fail(true))
         return () => { open = false }
     }, [inbox, onTask, running])

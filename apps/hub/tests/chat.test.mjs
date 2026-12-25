@@ -133,7 +133,7 @@ test('native replies survive a restart without moves between personal, team or p
     await api('chat.configure', { id: a, name: '编剧', instructions: '短句' });
     const reopened = await open();
     const { chats } = await reopened('chat.list');
-    assert.deepEqual(chats.find(c => c.id === a), { ...saved.find(c => c.id === a), name: '编剧', instructions: '短句' });
+    assert.deepEqual(chats.find(c => c.id === a), { ...saved.find(c => c.id === a), name: '编剧', title: '编剧', instructions: '短句' });
     assert.deepEqual((await reopened('chat.remove', { id: a })).chats, [saved.find(c => c.id === b)]);
     await assert.rejects(reopened('chat.send', { id: a, text: '已删除' }));
 });

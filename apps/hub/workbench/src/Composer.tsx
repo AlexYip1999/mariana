@@ -22,6 +22,7 @@ type Props = {
     nativeTeam?: boolean
     supportsNativeTeam: boolean
     busy: boolean
+    invalid?: boolean
     pending: boolean
     acp: boolean
     onSend: (text: string) => void
@@ -105,7 +106,7 @@ export function teamTarget(projects: Project[], { projectId, groupId }: Draft) {
 }
 
 export function Composer({ draft, change, projects, engine, nativeTeam, subteamSize, supportsNativeTeam,
-    autonomous, supportsAutonomy, busy, pending, acp, onSend, onCancel, onPlan, onManage }: Props) {
+    autonomous, supportsAutonomy, busy, invalid, pending, acp, onSend, onCancel, onPlan, onManage }: Props) {
     const { team } = draft
     const value = team ? draft.goal : draft.personal
     const input = useRef<HTMLTextAreaElement>(null)
@@ -132,7 +133,7 @@ export function Composer({ draft, change, projects, engine, nativeTeam, subteamS
     const tooLong = new TextEncoder().encode(text).length > 8192
     const unavailable = autonomous && !supportsAutonomy ? '当前宿主不支持自主派工，请在 Agent 库关闭或更新宿主。'
         : nativeTeam && (!supportsNativeTeam || engine === 'offline') ? '当前宿主不支持原生子 Agent，请在 Agent 库关闭协作。' : ''
-    const ready = !!text && !busy && !tooLong && (team ? !issue : !pending && !unavailable && (engine === 'offline' || acp))
+    const ready = !!text && !busy && !invalid && !tooLong && (team ? !issue : !pending && !unavailable && (engine === 'offline' || acp))
     // A goal may predate the first project. Pin its destination as soon as
     // the composer can display it, before the project list can be reordered.
     useLayoutEffect(() => {

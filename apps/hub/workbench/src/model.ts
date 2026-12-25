@@ -46,6 +46,7 @@ export type SubtaskEvent = {
 }
 export type SubtaskProgress = { progressId?: string; progress?: SubtaskEvent[] }
 export type AgentProfile = {
+    delegation?: Delegation
     model?: string
     subteam?: string[]
     autonomous?: boolean
@@ -161,6 +162,7 @@ export const stages: Record<Task['stage'], string> = {
     done: '已完成', failed: '执行失败', rejected: '未通过', withdrawn: '已撤回',
 }
 export type Snapshot = {
+    conversationId?: string
     projects: Project[]
     saveError?: string
     archives?: Archive[]

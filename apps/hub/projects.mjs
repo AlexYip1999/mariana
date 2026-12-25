@@ -756,6 +756,8 @@ export function createProjects({ dataDir, host, capabilities, resources, hasConv
         }));
         return result;
     }
-    return Object.assign(snapshot, { agents, identities, detachConversation,
+    const referencesConversation = id => [projects, retry?.current].some(rows =>
+        rows?.some(project => project.tasks.some(task => task.conversationId === id)));
+    return Object.assign(snapshot, { agents, identities, detachConversation, referencesConversation,
         unfinished: () => runs.size + (retry ? 1 : 0) });
 }

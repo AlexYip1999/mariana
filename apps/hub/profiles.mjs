@@ -81,6 +81,15 @@ export function createProfiles({ dataDir, origins, resources, capabilities }) {
         const profile = await resolve(id, expected);
         return get(id) ?? await write(id, profile);
     }
+    // Only the serial Hub queue can promote an independent identity. Undo a
+    // new promotion if its first reference cannot be committed to chats.json.
+    async function shareForChat(profile) {
+        if (get(profile.id)) return;
+        await write(profile.id, profile);
+        return async () => {
+            if (get(profile.id) === profile) await write(profile.id);
+        };
+    }
     async function configure(id, input) {
         const existing = await resolve(id);
         check(input.engine === undefined || input.engine === existing.engine, 'Agent 的引擎不能更换，请新建 Agent。');
@@ -91,7 +100,8 @@ export function createProfiles({ dataDir, origins, resources, capabilities }) {
         await load();
         const result = new Map();
         function add(profile) {
-            const item = { ...profile, revision: revision(profile), shared: records.has(profile.id), chats: [], members: [] };
+            const item = { ...profile, ...execution(profile), revision: revision(profile),
+                shared: records.has(profile.id), chats: [], members: [] };
             result.set(profile.id, item);
             return item;
         }
@@ -102,7 +112,7 @@ export function createProfiles({ dataDir, origins, resources, capabilities }) {
         for (const source of await origins()) {
             const item = result.get(source.id) ?? add(fields(source));
             const { name, projectId, memberId, projectName, chatId } = source;
-            if (chatId) item.chats.push({ id: chatId, name });
+            if (chatId) item.chats.push({ id: chatId, name: source.title ?? name });
             else item.members.push({ projectId, memberId, projectName, name });
         }
         return [...result.values()];
@@ -131,5 +141,5 @@ export function createProfiles({ dataDir, origins, resources, capabilities }) {
     function entries() {
         return [...records.values()].map(({ id, name, engine }) => ({ scope: id, label: name, engine, shared: true }));
     }
-    return { load, get, resolve, configure, share, handle, entries, execution, revision };
+    return { load, get, resolve, configure, share, shareForChat, handle, entries, execution, revision };
 }

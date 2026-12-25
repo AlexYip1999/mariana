@@ -45,12 +45,9 @@
 .hub[data-desktop] .solo-rail .solo-tools button { min-height: 34px; border-radius: 8px; }
 .hub[data-desktop] .solo-rail nav button { padding-block: 9px; border-radius: 9px; }
 .hub[data-desktop] .solo-header h1 { font-size: 16px; }
-.hub[data-desktop] .solo-settings[data-new] { background: linear-gradient(155deg,var(--rowboat-panel-soft),var(--card) 58%); }
-.hub[data-desktop] .solo-settings[data-new] form { gap: 14px; width: min(100%, 34rem); padding-block: 0 16px; }
 .hub[data-desktop] .solo-welcome { gap: 5px; margin-bottom: 9px; }
 .hub[data-desktop] .solo-welcome h2 { font-size: 24px; }
 .hub[data-desktop] .solo-welcome svg { height: clamp(58px,11vh,110px); }
-.hub[data-desktop] .solo-settings .solo-team { margin: 0; }
 .hub[data-desktop] .solo-settings :is(input,select,textarea) { background: var(--card); }
 .hub[data-desktop] .solo-settings :is(input,select,textarea):focus { outline: 2px solid var(--ring); outline-offset: 1px; }
 .desktop-commands { width: min(580px,80vw); padding: 0; margin: 14vh auto auto; border-radius: 16px; }
@@ -88,7 +85,6 @@
     .desktop-live { gap: 1px; }
 }
 @media (max-height:740px) {
-    .hub[data-desktop] .solo-settings[data-new] { padding-block: 14px; }
     .hub[data-desktop] .solo-welcome svg { display:none; }
 }
 .resume-notice { position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 20;

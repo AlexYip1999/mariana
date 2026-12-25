@@ -29,25 +29,56 @@ function configuration(input) {
     };
 }
 
+function topic(value, firstMessage) {
+    const manual = value === undefined ? '' : text(value, '对话标题', 256, true);
+    if (manual) return { title: manual, titleSource: 'manual' };
+    const source = firstMessage.replace(/\s+/gu, ' ');
+    const characters = new Intl.Segmenter().segment(source);
+    let result = '';
+    let count = 0;
+    for (const { segment } of characters) {
+        if (++count > 36 || Buffer.byteLength(result + segment) > 256) break;
+        result += segment;
+    }
+    return { title: result.trim() || '新对话', titleSource: 'auto' };
+}
+
 const requestKey = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 function receipt(input) {
     const { requestId, op } = input;
-    if (requestId === undefined) return; // Pre-desktop API callers.
+    if (requestId === undefined && (op === 'chat.send' || op === 'chat.create')) return; // Pre-desktop callers.
     check(typeof requestId === 'string' && requestKey.test(requestId), '会话请求标识无效。');
-    const values = op === 'chat.create'
-        ? [input.name, input.instructions, input.engine, input.agentId, input.profileRevision]
-        : [input.id, input.text, input.agentRevision, input.confirm, input.confirmNativeTeam,
-            input.confirmDelegation, input.confirmAutonomous, input.includeContext, input.contextRevision];
+    const draft = op.startsWith('chat.') ? input : input.conversationDraft;
+    const config = [draft.name, draft.instructions, draft.engine, draft.agentId, draft.profileRevision];
+    const turn = [input.id, input.text, input.agentRevision, input.confirm, input.confirmNativeTeam,
+        input.confirmDelegation, input.confirmAutonomous, input.includeContext, input.contextRevision];
+    let values;
+    if (op === 'chat.create') values = config;
+    else if (op === 'chat.send') values = turn;
+    else if (op === 'chat.start') values = [...config, input.title, ...turn];
+    else values = [...config, input.title, input.projectId, input.groupId, input.text, input.schemaVersion,
+        input.confirmPlanner, input.plannerId, input.plannerModel, input.plannerRevision,
+        input.includeContext, input.contextRevision, input.memberIds, input.goals];
     return { requestId, requestDigest: createHash('sha256').update(JSON.stringify([op, ...values])).digest('base64url') };
 }
 
 // Compare the original form, not the latest polled data behind that form.
 // Independent changes (e.g. a rename and a new brief) can be merged.
 function editedConfiguration(chat, current, input) {
-    const fields = current.agentId ? { name: text(input.name, '会话名称', 256) } : configuration(input);
-    const base = input.base;
+    // An older independent client edits the identity's name. Shared clients
+    // historically used name as a conversation alias, never a profile edit.
+    const legacy = input.title === undefined;
+    const fields = legacy && !current.agentId ? {
+        ...configuration(input), title: text(input.name, '对话标题', 256),
+    } :
+        { title: text(legacy ? input.name : input.title, '对话标题', 256) };
+    if (!legacy && !current.agentId && input.instructions !== undefined) {
+        fields.instructions = text(input.instructions, 'Agent 职责', 4096, true);
+    }
+    let base = input.base;
     if (base !== undefined) {
-        check(base && typeof base.name === 'string' && typeof base.instructions === 'string' &&
+        if (base && base.title === undefined) base = { ...base, title: base.name };
+        check(base && Object.keys(fields).every(key => typeof base[key] === 'string') &&
             base.agentId === current.agentId, '会话关联的 Agent 已变化，请重新打开配置。');
         for (const key of Object.keys(fields)) {
             if (fields[key] === base[key]) fields[key] = current[key];
@@ -56,6 +87,7 @@ function editedConfiguration(chat, current, input) {
             }
         }
     }
+    if (fields.title !== undefined && fields.title !== current.title) fields.titleSource = 'manual';
     return { ...chat, ...fields };
 }
 
@@ -89,6 +121,11 @@ function restore(data, profiles) {
     for (const chat of data.chats) {
         unique(chat);
         verify(chat);
+        // Upgrade in memory. Merely opening intact legacy chats must not rewrite them.
+        if (chat.title === undefined) chat.title = chat.name;
+        if (chat.titleSource === undefined) chat.titleSource = 'manual';
+        text(chat.title, '对话标题', 256);
+        check(['auto', 'manual'].includes(chat.titleSource));
         if (chat.agentId !== undefined) {
             text(chat.name, '会话名称', 256);
             check(profiles?.get(chat.agentId), '会话引用的 Agent 不存在，请检查档案。');
@@ -211,14 +248,14 @@ export function createChats({ dataDir, host, capabilities, resources, detachConv
     let removed = [];
 
     const identity = chat => chat.agentId ?? chatScope(chat.id);
-    function resolve(chat) {
-        const profile = profiles?.get(identity(chat));
+    function resolve(chat, profile = profiles?.get(identity(chat))) {
         if (!profile) {
             check(chat.agentId === undefined, '会话引用的 Agent 不存在，请检查档案。');
             return chat;
         }
         return {
-            id: chat.id, agentId: profile.id, name: chat.name, engine: profile.engine, requestId: chat.requestId,
+            id: chat.id, agentId: profile.id, name: profile.name, title: chat.title,
+            titleSource: chat.titleSource, engine: profile.engine, requestId: chat.requestId,
             instructions: profile.instructions, messages: chat.messages, agentRevision: profiles.revision(profile),
             ...profiles.execution(profile),
         };
@@ -247,7 +284,7 @@ export function createChats({ dataDir, host, capabilities, resources, detachConv
         await load();
         return chats.map(chat => {
             const { name, engine, instructions } = resolve(chat);
-            return { id: identity(chat), chatId: chat.id, name, engine, instructions, skills: [] };
+            return { id: identity(chat), chatId: chat.id, name, title: chat.title, engine, instructions, skills: [] };
         });
     }
 
@@ -260,11 +297,12 @@ export function createChats({ dataDir, host, capabilities, resources, detachConv
         return chats.some(chat => chat.id === id);
     }
 
-    async function save(next, newReply, retired = removed) {
+    async function save(next, newReply, retired = removed, reverting) {
         // Store shared agents by reference only. Chat transcripts stay private.
         const data = { version: 1, ...(retired.length && { removed: retired }),
-            chats: next.map(chat => profiles?.get(identity(chat)) ?
-                { id: chat.id, name: chat.name, agentId: identity(chat), messages: chat.messages,
+            chats: next.map(chat => identity(chat) !== reverting && profiles?.get(identity(chat)) ?
+                { id: chat.id, name: chat.name, title: chat.title, titleSource: chat.titleSource,
+                    agentId: identity(chat), messages: chat.messages,
                     requestId: chat.requestId, requestDigest: chat.requestDigest } : chat) };
         // Reserve room for every in-flight reply even if all its bytes require JSON escaping.
         const reserve = next.filter(running).reduce((sum, row) =>
@@ -318,10 +356,77 @@ export function createChats({ dataDir, host, capabilities, resources, detachConv
         for (const chat of chats) if (sessions.has(chat.id)) await update(chat);
     }
 
-    async function send(chat, input, submission) {
+    function replay({ requestId, requestDigest }) {
+        if (removed.includes(requestId)) throw new SubmissionConflict('原会话已删除，本次未重新提交。');
+        for (const existing of chats) {
+            const prior = existing.requestId === requestId ? existing :
+                existing.messages.find(row => row.role === 'user' && row.requestId === requestId);
+            if (!prior) continue;
+            if (prior.requestDigest !== requestDigest) throw new SubmissionConflict('会话请求已提交，内容或确认信息已变化。');
+            return existing.id;
+        }
+    }
+
+    async function firstConversation(draft, input) {
+        const content = text(input.text, '消息', 8192);
+        check(chats.length < 64, '最多保存 64 个会话。');
+        let profile;
+        let chat;
+        if (draft.agentId !== undefined) {
+            check(profiles, '未知的 Agent。');
+            check(typeof draft.profileRevision === 'string', '复用 Agent 必须提供配置版本。');
+            profile = await profiles.resolve(draft.agentId, draft.profileRevision);
+            check(draft.engine === undefined || draft.engine === profile.engine, '复用 Agent 时请勿覆盖执行引擎。');
+            check(draft.instructions === undefined || draft.instructions === profile.instructions, '复用 Agent 时请勿覆盖职责。');
+            chat = { id: randomUUID(), name: profile.name, agentId: profile.id, ...topic(input.title, content), messages: [] };
+        } else {
+            const engine = draft.engine ?? 'offline';
+            check(engines.includes(engine), '未知的执行引擎。');
+            chat = { id: randomUUID(), name: text(draft.name ?? '助手', 'Agent 名称', 256),
+                engine, instructions: text(draft.instructions ?? '', 'Agent 职责', 4096, true),
+                ...topic(input.title, content), messages: [] };
+        }
+        return { chat, profile };
+    }
+
+    // Team-first submissions create no private turns. Roll back the reservation
+    // only if the project failed before accepting the task.
+    async function prepareConversation(input) {
+        await load();
+        const draft = input.conversationDraft;
+        check(draft && typeof draft === 'object' && !Array.isArray(draft), '新会话配置无效。');
+        const submission = receipt(input);
+        const prior = replay(submission);
+        if (prior) return { id: prior, undo: async () => {} };
+        const { chat, profile } = await firstConversation(draft, input);
+        const record = { ...chat, ...submission };
+        const undoProfile = await commit([record, ...chats], profile);
+        return {
+            id: record.id,
+            undo: async () => {
+                // If this promotion came from an old standalone chat, force
+                // that surviving record back to its private shape before
+                // removing the temporary profile.
+                await save(chats.filter(item => item.id !== record.id), undefined, removed,
+                    undoProfile ? profile.id : undefined);
+                await undoProfile?.();
+            },
+        };
+    }
+
+    // Keep an independent Agent independent until preflight and host startup
+    // have succeeded. A storage error must undo only this attempt's promotion.
+    async function commit(next, profile) {
+        const undo = profile && await profiles.shareForChat(profile);
+        try { await save(next); }
+        catch (error) { await undo?.(); throw error; }
+        return undo;
+    }
+
+    async function send(chat, input, submission, profile) {
         const content = text(input.text, '消息', 8192);
         check(chat.messages.length < 256, '本会话已有 128 轮对话，请新建会话。');
-        const agent = resolve(chat);
+        const agent = resolve(chat, profile);
         confirmNative(capabilities, input, [agent]);
         confirmDelegation(capabilities, input, [agent]);
         if (agent.model || agent.delegation || input.agentRevision !== undefined) {
@@ -343,7 +448,7 @@ export function createChats({ dataDir, host, capabilities, resources, detachConv
         }
         // Persist a pending turn before dispatch. A restart marks it interrupted
         // instead of replaying a potentially paid request.
-        try { await save([next, ...chats.filter(item => item !== chat)]); }
+        try { await commit([next, ...chats.filter(item => item !== chat)], profile); }
         catch (error) { await stop(id); throw error; }
         sessions.set(chat.id, id);
         const reply = next.messages.at(-1);
@@ -360,17 +465,14 @@ export function createChats({ dataDir, host, capabilities, resources, detachConv
         }
         // The serial Hub queue commits the id and pending turn together before
         // dispatch. A retry never consults a new roster or starts another run.
-        const submission = op === 'chat.create' || op === 'chat.send' ? receipt(input) : undefined;
-        if (submission) {
-            const { requestId, requestDigest } = submission;
-            if (removed.includes(requestId)) throw new SubmissionConflict('原会话已删除，本次未重新提交。');
-            for (const existing of chats) {
-                const prior = existing.requestId === requestId ? existing :
-                    existing.messages.find(row => row.role === 'user' && row.requestId === requestId);
-                if (!prior) continue;
-                if (prior.requestDigest !== requestDigest) throw new SubmissionConflict('会话请求已提交，内容或确认信息已变化。');
-                return { ...snapshot(existing.id), replayed: true };
-            }
+        const submission = op === 'chat.create' || op === 'chat.send' || op === 'chat.start' ? receipt(input) : undefined;
+        const owner = submission && replay(submission);
+        if (owner) return { ...snapshot(owner), replayed: true };
+        if (op === 'chat.start') {
+            const { chat, profile } = await firstConversation(input, input);
+            // send commits the first pair before dispatch. Never expose an empty chat.
+            await send(chat, { ...input, agentRevision: input.profileRevision }, submission, profile);
+            return snapshot(chat.id);
         }
         if (op === 'chat.create') {
             check(chats.length < 64, '最多保存 64 个会话。');
@@ -381,13 +483,16 @@ export function createChats({ dataDir, host, capabilities, resources, detachConv
                 check((input.engine === undefined || input.engine === source.engine) &&
                     (input.instructions === undefined || input.instructions === source.instructions),
                     '复用 Agent 时请勿覆盖引擎或职责。');
-                const name = text(input.name === undefined ? source.name : input.name, '会话名称', 256);
+                const alias = text(input.name === undefined ? source.name : input.name, '会话名称', 256);
                 await profiles.share(source.id, input.profileRevision);
-                chat = { id: randomUUID(), name, agentId: source.id, messages: [] };
+                chat = { id: randomUUID(), name: source.name, agentId: source.id,
+                    title: alias, titleSource: 'manual', messages: [] };
             } else {
                 const engine = input.engine ?? 'offline';
                 check(engines.includes(engine), '未知的执行引擎。');
-                chat = { id: randomUUID(), ...configuration(input), engine, messages: [] };
+                const config = configuration(input);
+                chat = { id: randomUUID(), ...config, title: config.name,
+                    titleSource: 'manual', engine, messages: [] };
             }
             await save([{ ...chat, ...submission }, ...chats]);
             return snapshot(chat.id);
@@ -421,5 +526,5 @@ export function createChats({ dataDir, host, capabilities, resources, detachConv
         return snapshot(chat.id);
     }
 
-    return { handle, poll, agents, identities, has, unfinished: () => sessions.size };
+    return { handle, poll, prepareConversation, agents, identities, has, unfinished: () => sessions.size };
 }

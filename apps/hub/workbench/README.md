@@ -23,7 +23,7 @@ node apps/hub/server.mjs
 - `src/MessageBody.tsx` 将 Markdown 子集渲染为 React 文本节点和排版元素。代码和交付物的原文独立于排版，复制和引用保留原文本。
 
 - `src/Hub.tsx` 负责标签和浏览器历史。会话和组织管理保持挂载，切换标签保留草稿。顺序流程、终端、技能和角色记忆直接复用 `../public/ui.mjs`，通过 Shadow DOM 隔离样式和表单事件。未构建前端时，基础管理界面仍可使用。
-- `src/Chat.tsx` 按会话 ID 管理会话名称、历史和草稿，`src/Composer.tsx` 用开关选择单聊或团队。两种草稿彼此独立，引用只追加到另一份草稿。终端和团队成员都可以预填新对话配置。
+- `src/Chat.tsx` 用 `#chat/new` 保留本窗口的新对话草稿。`src/Composer.tsx` 支持直接发送首条消息或提交团队目标。Hub 受理后分配会话 ID，自动生成标题，并保留另一种模式的草稿。`src/ChatSettings.tsx` 分别管理首发前的 Agent 设置和已有会话的标题。终端和团队成员可以预填新对话配置。
 - `src/TaskOverview.tsx` 复用会话中的任务与进度流，展示所选任务的岗位和步骤。选择任务会定位至会话里的原始卡片。协作概览和组织页通过 `taskPriority` 按待处理、进行中和其余任务排序。
 - `src/Timeline.tsx` 将单聊问答与关联任务按发起时间排列。单聊仍由 `../chats.mjs` 提供有限历史。项目任务使用可选的 `conversationId` 关联已有会话，重拟和返工沿用原会话，删除会话时解除关联。两个存储分开保存，关联不复制上下文。
 - `src/useProjects.ts` 为会话与组织管理共用项目快照、轮询和写入状态。`src/TeamTurn.tsx` 将任务卡放进时间线，复用原项目页的审批、验收和流程图。

@@ -42,6 +42,51 @@ async function settled(read) {
     assert.fail('Offline operation did not settle');
 }
 
+test('the first team goal binds one conversation without a private turn, including retry and rollback', async t => {
+    const { open } = await workspace(t);
+    let api = await open();
+    const { projectId, groupId } = await api('project.create', { name: '发布', assistant: { name: '助理' } });
+    const input = { projectId, groupId, requestId: crypto.randomUUID(), text: '核对发布说明',
+        conversationDraft: { instructions: 'PRIVATE_FIRST_BRIEF', name: '校对' } };
+    await assert.rejects(api('project.auto', { ...input, groupId: crypto.randomUUID() }));
+    assert.deepEqual((await api('chat.list')).chats, []);
+    const result = await api('project.auto', input);
+    assert.ok(result.conversationId);
+    assert.equal(result.projects[0].tasks[0].conversationId, result.conversationId);
+    assert.ok(!JSON.stringify(result).includes('PRIVATE_FIRST_BRIEF'));
+    api = await open();
+    const again = await api('project.auto', input);
+    assert.equal(again.taskId, result.taskId);
+    assert.equal(again.conversationId, result.conversationId);
+    assert.equal(again.projects[0].tasks.length, 1);
+    await assert.rejects(api('project.auto', { ...input, text: '更换目标' }));
+    const { chats } = await api('chat.list');
+    assert.equal(chats.length, 1);
+    assert.equal(chats[0].title, input.text);
+    assert.equal(chats[0].name, '校对');
+    assert.deepEqual(chats[0].messages, []);
+    await api('chat.remove', { id: result.conversationId, keepTasks: true });
+    await assert.rejects(api('project.auto', input));
+    assert.deepEqual((await api('chat.list')).chats, []);
+});
+
+test('a refused first team goal rolls back promotion of an independent Agent across restart', async t => {
+    const { open } = await workspace(t);
+    let api = await open();
+    const { chatId } = await api('chat.create', { name: '资料员', instructions: '核对原件' });
+    const { profiles: [profile] } = await api('agent.list');
+    const { projectId } = await api('project.create', { name: '校对' });
+    const input = { projectId, groupId: crypto.randomUUID(), requestId: crypto.randomUUID(), text: '检查资料',
+        conversationDraft: { agentId: profile.id, profileRevision: profile.revision } };
+    await assert.rejects(api('project.auto', input));
+    api = await open();
+    const { chats } = await api('chat.list');
+    assert.deepEqual(chats.map(c => c.id), [chatId]);
+    assert.equal(chats[0].agentId, undefined);
+    assert.equal(chats[0].instructions, '核对原件');
+    assert.equal((await api('agent.list')).profiles[0].shared, false);
+});
+
 test('one conversation survives discussion, revision, approval, native execution, rework and acceptance', async t => {
     const { open } = await workspace(t);
     let api = await open();

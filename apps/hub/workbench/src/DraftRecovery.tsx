@@ -20,7 +20,7 @@ export function DraftRecovery({ chats, target, drafts, resolve }: {
     const live = new Set(chats.map(c => c.id))
     const entries: Entry[] = []
     for (const [id, draft] of Object.entries(drafts)) {
-        if (live.has(id)) continue
+        if (id === 'new' || live.has(id)) continue
         for (const part of ['personal', 'goal'] as const) {
             if (draft[part]?.trim()) entries.push({ id, part, text: draft[part] })
         }

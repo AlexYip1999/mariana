@@ -26,8 +26,6 @@ test('desktop quick switch, file preview, raw export, agent scope and pending ap
     await capture(page, 'agents')
     await page.keyboard.press('Escape')
     await button('新建对话').click()
-    await page.getByLabel('对话名称').fill('素材核对')
-    await button('创建对话').click()
     const input = page.getByLabel('消息内容')
     await input.fill('核对以下内容')
     const file = page.locator('input[type=file]')
